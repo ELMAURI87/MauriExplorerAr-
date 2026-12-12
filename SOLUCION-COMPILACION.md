@@ -116,3 +116,9 @@ versión encima de la anterior sin desinstalar y sin perder datos.
 - Papelera funcional: eliminar mueve a `.MauriExplorerAr/Papelera` guardando origen en `.meta/*.json`; restaurar a su carpeta, eliminar definitivo y vaciar con confirmación; estado vacío explicado sin botones inútiles.
 - Red > Servidor para explorar: carpetas compartidas elegidas por Mauricio, solo lectura o lectura/escritura (subir/borrar), PIN opcional con cookie, QR y dirección local, encender/apagar; rutas confinadas a las carpetas compartidas (sin `..`).
 - Servidor explorable también por internet: sala con código en el Worker Cloudflare de PasaArchivos (señalización), WebRTC directo y relay TURN si la red bloquea; la app indica la ruta. Solo carpetas compartidas, PIN y lectura/escritura igual que en local.
+
+## v2.0.3 (2026-12-12) — brillo de carpetas
+- Carpetas en lima suave/apagado `kFolder` (0xFF7FA845) en vez del lima
+  eléctrico brillante 0xFFB6FF00 de v2.0.2 (Mauricio: muy brillante).
+  Sigue siendo color único: ningún tipo de archivo lo usa (audio verde
+  0xFF00E676, APK verde Android 0xFF3DDC84). Misma firma estable.

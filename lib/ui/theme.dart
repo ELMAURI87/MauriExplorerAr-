@@ -25,7 +25,7 @@ const kPink = Color(0xFFFF4D7E);
 const kRed = Color(0xFFFF5252);
 const kOrange = Color(0xFFFF9100);
 const kTeal = Color(0xFF1DE9B6);
-const kFolder = Color(0xFFB6FF00); // lima eléctrico: SOLO carpetas, ningún archivo lo usa
+const kFolder = Color(0xFF7FA845); // lima suave/apagado: SOLO carpetas, ningún archivo lo usa
 
 ThemeData mauriTheme() => ThemeData.dark(useMaterial3: true).copyWith(
       scaffoldBackgroundColor: kBg,
@@ -646,7 +646,7 @@ FileKind fileKindFor(String ext, {bool isDir = false}) {
 }
 
 Color fileColorForKind(FileKind kind) => switch (kind) {
-      FileKind.folder => kFolder, // lima eléctrico, único de carpetas
+      FileKind.folder => kFolder, // lima suave, único de carpetas
       FileKind.image => kViolet, // violeta
       FileKind.video => kPink, // rojo/rosa
       FileKind.audio => kGreen, // verde
