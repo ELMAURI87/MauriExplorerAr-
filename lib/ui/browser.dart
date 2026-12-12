@@ -234,7 +234,7 @@ padding:13px 16px;margin:8px 0;color:#fff;text-decoration:none}
     if (!mounted || url.isEmpty) return;
     showModalBottomSheet<void>(
       context: context,
-      backgroundColor: kCard,
+      backgroundColor: kCard2,
       builder: (c) => SafeArea(
         child: Wrap(children: [
           ListTile(
@@ -452,7 +452,7 @@ padding:13px 16px;margin:8px 0;color:#fff;text-decoration:none}
   }) async {
     await showModalBottomSheet<void>(
       context: context,
-      backgroundColor: kCard,
+      backgroundColor: kCard2,
       isScrollControlled: true,
       builder: (c) => SafeArea(
         child: SizedBox(
@@ -526,7 +526,7 @@ padding:13px 16px;margin:8px 0;color:#fff;text-decoration:none}
   void _showDownloads() {
     showModalBottomSheet<void>(
       context: context,
-      backgroundColor: kCard,
+      backgroundColor: kCard2,
       isScrollControlled: true,
       builder: (c) => SafeArea(
         child: SizedBox(

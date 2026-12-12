@@ -1,4 +1,5 @@
 package com.mauridev.mauriexplorer
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -9,8 +10,10 @@ import android.provider.MediaStore
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Handler
+import android.os.PowerManager
 import android.os.Looper
 import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -78,6 +81,47 @@ class MainActivity: FlutterActivity() {
           if (missing.isNotEmpty())
             ActivityCompat.requestPermissions(this, missing.toTypedArray(), 4812)
           result.success(missing.isEmpty())
+        }
+        // Segundo plano (v2.0.5): servicio en primer plano con
+        // notificación persistente mientras un servidor está encendido.
+        "startKeepAlive" -> {
+          if (Build.VERSION.SDK_INT >= 33 &&
+              checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
+                PackageManager.PERMISSION_GRANTED) {
+            ActivityCompat.requestPermissions(this,
+              arrayOf(Manifest.permission.POST_NOTIFICATIONS), 4813)
+          }
+          try {
+            ContextCompat.startForegroundService(this,
+              Intent(this, KeepAliveService::class.java))
+            result.success(true)
+          } catch (e: Exception) { result.success(false) }
+        }
+        "stopKeepAlive" -> {
+          try { stopService(Intent(this, KeepAliveService::class.java)) }
+          catch (_: Exception) {}
+          result.success(null)
+        }
+        "isIgnoringBatteryOptimizations" -> {
+          val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+          result.success(pm.isIgnoringBatteryOptimizations(packageName))
+        }
+        "requestIgnoreBatteryOptimizations" -> {
+          val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+          if (pm.isIgnoringBatteryOptimizations(packageName)) {
+            result.success(true)
+          } else {
+            try {
+              startActivity(Intent(
+                Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                Uri.parse("package:$packageName")))
+            } catch (e: Exception) {
+              try { startActivity(Intent(
+                Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
+              catch (_: Exception) {}
+            }
+            result.success(false)
+          }
         }
         "sharedFiles" -> { val out = mutableListOf<String>()
           intent?.let { i ->

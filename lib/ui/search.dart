@@ -399,15 +399,12 @@ class _SearchState extends State<SearchScreen> {
     final multi = targets.length > 1;
     await showModalBottomSheet<void>(
       context: context,
-      backgroundColor: kCard,
+      backgroundColor: Colors.transparent,
       isScrollControlled: true,
-      builder: (c) => SafeArea(
-        child: Wrap(children: [
-          ListTile(
-            title: Text(multi ? '${targets.length} elementos' : e.name,
-                maxLines: 1, overflow: TextOverflow.ellipsis),
-            subtitle: multi ? null : Text(e.path),
-          ),
+      builder: (c) => ElectricMenuSheet(
+        title: multi ? '${targets.length} elementos' : e.name,
+        subtitle: multi ? null : e.path,
+        children: [
           _mi(c, Icons.open_in_new, 'Abrir', () => _open(e)),
           _mi(c, Icons.apps, 'Abrir con…',
               () => Native.openWith(e.path, '*/*')),
@@ -444,16 +441,17 @@ class _SearchState extends State<SearchScreen> {
                 ? selected.remove(e.path)
                 : selected.add(e.path));
           }),
-        ]),
+        ],
       ),
     );
   }
 
-  ListTile _mi(
+  Widget _mi(
           BuildContext c, IconData icon, String title, VoidCallback action) =>
-      ListTile(
-        leading: Icon(icon, color: kCyan),
-        title: Text(title),
+      ElectricMenuItem(
+        icon: icon,
+        label: title,
+        color: title.startsWith('Eliminar') ? kRed : kCyan,
         onTap: () {
           Navigator.pop(c);
           action();
@@ -587,7 +585,7 @@ class _SearchState extends State<SearchScreen> {
   Future<void> _filtersSheet() async {
     await showModalBottomSheet<void>(
       context: context,
-      backgroundColor: kCard,
+      backgroundColor: kCard2,
       isScrollControlled: true,
       builder: (c) => StatefulBuilder(
         builder: (c, setSheet) {

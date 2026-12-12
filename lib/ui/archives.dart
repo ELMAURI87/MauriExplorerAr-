@@ -590,7 +590,7 @@ class _ArchiveState extends State<ArchiveScreen> {
     final stem = _stem(_base(widget.path));
     final choice = await showModalBottomSheet<String>(
       context: context,
-      backgroundColor: kCard,
+      backgroundColor: kCard2,
       builder: (c) => SafeArea(
         child: Wrap(children: [
           ListTile(
@@ -681,7 +681,7 @@ class _ArchiveState extends State<ArchiveScreen> {
   Future<void> _entryMenu(_Entry e) async {
     await showModalBottomSheet<void>(
       context: context,
-      backgroundColor: kCard,
+      backgroundColor: kCard2,
       builder: (c) => SafeArea(
         child: Wrap(children: [
           ListTile(

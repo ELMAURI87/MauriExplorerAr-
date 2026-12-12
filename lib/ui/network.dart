@@ -22,6 +22,7 @@ import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 import 'package:share_plus/share_plus.dart';
 
+import '../data/keep_alive.dart';
 import '../data/services.dart';
 import '../domain/models.dart';
 import 'archives.dart';
@@ -131,32 +132,31 @@ Future<void> showShareSheet(BuildContext context, List<String> paths) async {
   if (paths.isEmpty) return;
   await showModalBottomSheet<void>(
     context: context,
-    backgroundColor: kCard,
-    builder: (c) => SafeArea(
-      child: Wrap(children: [
-        ListTile(
-          leading: const Icon(Icons.send, color: kCyan),
-          title: const Text('PasaArchivos (dentro de la app)'),
-          subtitle: const Text('Red local o internet, directo sin servidores'),
-          onTap: () {
-            Navigator.pop(c);
-            Navigator.push(
-                context,
-                MaterialPageRoute(
-                    builder: (_) => PasaShareScreen(paths: paths)));
-          },
-        ),
-        ListTile(
-          leading: const Icon(Icons.share, color: kGold),
-          title: const Text('Compartir de Android'),
-          subtitle: const Text('WhatsApp, Telegram, correo…'),
-          onTap: () {
-            Navigator.pop(c);
-            Share.shareXFiles(paths.map((p) => XFile(p)).toList());
-          },
-        ),
-      ]),
-    ),
+    backgroundColor: Colors.transparent,
+    isScrollControlled: true,
+    builder: (c) => ElectricMenuSheet(title: 'Compartir', children: [
+      ElectricMenuItem(
+        icon: Icons.send,
+        label: 'PasaArchivos (dentro de la app)',
+        subtitle: 'Red local o internet, directo sin servidores',
+        autofocus: true,
+        onTap: () {
+          Navigator.pop(c);
+          Navigator.push(context,
+              MaterialPageRoute(builder: (_) => PasaShareScreen(paths: paths)));
+        },
+      ),
+      ElectricMenuItem(
+        icon: Icons.share,
+        label: 'Compartir de Android',
+        subtitle: 'WhatsApp, Telegram, correo…',
+        color: kGold,
+        onTap: () {
+          Navigator.pop(c);
+          Share.shareXFiles(paths.map((p) => XFile(p)).toList());
+        },
+      ),
+    ]),
   );
 }
 
@@ -425,6 +425,8 @@ class LocalNode {
     _announce();
     _announceTimer =
         Timer.periodic(const Duration(seconds: 3), (_) => _announce());
+    // v2.0.5: servicio en primer plano para que Android no mate el servidor.
+    await KeepAlive.acquire('local');
     _notify();
   }
 
@@ -435,6 +437,7 @@ class LocalNode {
     await _server?.close(force: true);
     _server = null;
     peers.clear();
+    await KeepAlive.release('local');
     _notify();
   }
 
@@ -1381,6 +1384,7 @@ class _InternetPasaState extends State<InternetPasaScreen> {
   @override
   void initState() {
     super.initState();
+    KeepAlive.acquire('pasa-internet');
     toSend = [...widget.sendPaths];
     Store.load().then((s) {
       final saved = s['pasaWorkerUrl'] as String?;
@@ -1392,6 +1396,7 @@ class _InternetPasaState extends State<InternetPasaScreen> {
 
   @override
   void dispose() {
+    KeepAlive.release('pasa-internet');
     _pingTimer?.cancel();
     _dc?.close();
     _pc?.close();
@@ -2021,6 +2026,98 @@ class _InternetPasaState extends State<InternetPasaScreen> {
 }
 
 
+
+/// Tarjeta «Mantener activa en segundo plano» (v2.0.5): con un servidor
+/// encendido la app se mantiene con su notificación persistente; además
+/// comprueba la exención de optimización de batería y abre el ajuste del
+/// sistema si falta, para que Android (o la marca del móvil) no la duerma.
+class BackgroundKeepAliveCard extends StatefulWidget {
+  const BackgroundKeepAliveCard({super.key});
+  @override
+  State<BackgroundKeepAliveCard> createState() =>
+      _BackgroundKeepAliveCardState();
+}
+
+class _BackgroundKeepAliveCardState extends State<BackgroundKeepAliveCard>
+    with WidgetsBindingObserver {
+  bool? _exempt; // null = comprobando
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _check();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // Al volver del ajuste del sistema, refrescar el estado.
+    if (state == AppLifecycleState.resumed) _check();
+  }
+
+  Future<void> _check() async {
+    final v = await KeepAlive.batteryExempt();
+    if (mounted) setState(() => _exempt = v);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final exempt = _exempt;
+    return Container(
+      decoration: card3d(),
+      padding: const EdgeInsets.all(16),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Row(children: [
+          Icon(exempt == true ? Icons.battery_charging_full : Icons.battery_alert,
+              color: exempt == true ? kFolder : kGold, size: 32),
+          const SizedBox(width: 12),
+          const Expanded(
+            child: Text('Mantener activa en segundo plano',
+                style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
+          ),
+        ]),
+        const SizedBox(height: 8),
+        const Text(
+            'Con el servidor encendido, MauriExplorerAr se mantiene activa '
+            'con su notificación aunque salgas de la app. Para que Android '
+            'no la duerma, permite también que no optimice su batería.',
+            style: TextStyle(color: Colors.white70)),
+        const SizedBox(height: 10),
+        if (exempt == null)
+          const Text('Comprobando la batería…',
+              style: TextStyle(color: Colors.white70))
+        else if (exempt)
+          const Row(children: [
+            Icon(Icons.check_circle, color: kFolder, size: 20),
+            SizedBox(width: 8),
+            Expanded(child: Text(
+                'Permitido: Android no optimiza la batería de la app.')),
+          ])
+        else ...[
+          const Text('Todavía no permitido: Android podría dormir la app '
+              'y cortar el servidor.',
+              style: TextStyle(color: kGold, fontWeight: FontWeight.w700)),
+          const SizedBox(height: 10),
+          FilledButton.icon(
+            icon: const Icon(Icons.battery_saver),
+            label: const Text('Mantener activa en segundo plano'),
+            onPressed: () async {
+              await KeepAlive.requestBatteryExemption();
+              await _check();
+            },
+          ),
+        ],
+      ]),
+    );
+  }
+}
+
 /// Servidor explorable: otros dispositivos (navegador, móvil, TV) exploran
 /// SOLO las carpetas que Mauricio comparta, con PIN opcional y permiso de
 /// solo lectura o lectura/escritura. QR + dirección local, encender/apagar.
@@ -2097,6 +2194,8 @@ class _ExploreServerState extends State<ExploreServerScreen> {
               const Text('Apagado', style: TextStyle(color: Colors.white70)),
           ]),
         ),
+        const SizedBox(height: 16),
+        const BackgroundKeepAliveCard(),
         const SizedBox(height: 16),
         const Text('Carpetas que permites ver',
             style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
@@ -2215,6 +2314,8 @@ class _LocalServersState extends State<LocalServersScreen> {
           Text(node.lastError ?? ftp.lastError!,
               style: const TextStyle(color: kRed, fontWeight: FontWeight.w700)),
         ],
+        const SizedBox(height: 16),
+        const BackgroundKeepAliveCard(),
         const SizedBox(height: 16),
         Container(
           decoration: card3d(),
@@ -2374,11 +2475,13 @@ class _FtpServer {
     }
     port = _server!.port;
     _server!.listen((socket) => _handleClient(socket), onError: (_) {});
+    await KeepAlive.acquire('ftp');
   }
 
   Future<void> stop() async {
     await _server?.close();
     _server = null;
+    await KeepAlive.release('ftp');
   }
 
   String _resolve(String cwd, String arg) {
@@ -2920,7 +3023,7 @@ class _FtpClientState extends State<FtpClientScreen> {
   Future<void> _entryMenu(_RemoteEntry e) async {
     await showModalBottomSheet<void>(
       context: context,
-      backgroundColor: kCard,
+      backgroundColor: kCard2,
       builder: (c) => SafeArea(
         child: Wrap(children: [
           if (!e.isDir)
@@ -3383,7 +3486,7 @@ class _WebDavState extends State<WebDavClientScreen> {
   Future<void> _entryMenu(_RemoteEntry e) async {
     await showModalBottomSheet<void>(
       context: context,
-      backgroundColor: kCard,
+      backgroundColor: kCard2,
       builder: (c) => SafeArea(
         child: Wrap(children: [
           if (!e.isDir)
@@ -3738,6 +3841,7 @@ class _InternetExploreState extends State<InternetExploreScreen> {
   @override
   void initState() {
     super.initState();
+    KeepAlive.acquire('explorar-internet');
     Store.load().then((s) {
       final u = s['pasaWorkerUrl'] as String?;
       if (u != null && u.isNotEmpty && mounted) setState(() => workerUrl = u);
@@ -3747,6 +3851,7 @@ class _InternetExploreState extends State<InternetExploreScreen> {
 
   @override
   void dispose() {
+    KeepAlive.release('explorar-internet');
     _ping?.cancel();
     _dc?.close();
     _pc?.close();

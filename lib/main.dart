@@ -203,7 +203,14 @@ class _HomeScreenState extends State<HomeScreen> {
     return PopScope(
       canPop: false,
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) _confirmExit();
+        if (didPop) return;
+        // En BIBLIOTECA o RED, atrás lleva a LOCAL en vez de salir
+        // (pedido de Mauricio); en LOCAL pregunta si desea salir.
+        if (_tab != 0) {
+          setState(() => _tab = 0);
+        } else {
+          _confirmExit();
+        }
       },
       child: Scaffold(
       body: ElectricBackground(

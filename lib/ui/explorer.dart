@@ -124,7 +124,7 @@ class _ES extends State<ExplorerScreen> {
     else Native.openWith(it.path, '*/*'); }
   Future<void> _menu(FileItem it) async {
     final sel = selected.isNotEmpty ? selected.toList() : [it.path];
-    if(isTrash){ await showModalBottomSheet(context:context, backgroundColor:kCard, builder:(c)=>SafeArea(child:Wrap(children:[
+    if(isTrash){ await showModalBottomSheet(context:context, backgroundColor:Colors.transparent, isScrollControlled:true, builder:(c)=>ElectricMenuSheet(title:it.name, children:[
       _mi(c, Icons.restore_from_trash, 'Restaurar', () async { for(final p in sel){ final d=await restoreFromTrash(p); _msg('Restaurado en $d'); } selected.clear(); _load(); }),
       _mi(c, Icons.delete_forever, 'Eliminar definitivo', () async {
         final ok=await showDialog<bool>(context:context, builder:(c2)=>AlertDialog(title:const Text('Eliminar definitivo'),
@@ -133,8 +133,8 @@ class _ES extends State<ExplorerScreen> {
             FilledButton(onPressed:()=>Navigator.pop(c2,true), child:const Text('Eliminar'))]));
         if(ok==true){ for(final p in sel) await deleteFromTrash(p); selected.clear(); _msg('Eliminado definitivo'); _load(); } }),
       _mi(c, Icons.info, 'Propiedades', ()=>_props(it)),
-    ]))); return; }
-    await showModalBottomSheet(context:context, backgroundColor:kCard, builder:(c)=>SafeArea(child:Wrap(children:[
+    ])); return; }
+    await showModalBottomSheet(context:context, backgroundColor:Colors.transparent, isScrollControlled:true, builder:(c)=>ElectricMenuSheet(title:it.name, children:[
       _mi(c, Icons.open_in_new, 'Abrir', ()=>_open(it)),
       _mi(c, Icons.apps, 'Abrir con…', ()=>Native.openWith(it.path,'*/*')),
       _mi(c, Icons.copy, 'Copiar', (){ clipboard=sel; cut=false; _msg('${sel.length} copiado(s)'); }),
@@ -150,18 +150,20 @@ class _ES extends State<ExplorerScreen> {
       _mi(c, Icons.folder_open, 'Ir a su carpeta', ()=>Navigator.push(context, MaterialPageRoute(
         builder:(_)=>ExplorerScreen(title:'Carpeta', path:File(it.path).parent.path)))),
       _mi(c, Icons.info, 'Propiedades', ()=>_props(it)),
-    ]))); }
-  ListTile _mi(BuildContext c, IconData i, String t, VoidCallback f)=>ListTile(leading:Icon(i,color:kCyan), title:Text(t),
+    ])); }
+  Widget _mi(BuildContext c, IconData i, String t, VoidCallback f)=>ElectricMenuItem(icon:i, label:t,
+    color: t.startsWith('Eliminar')?kRed:(t=='Compartir'?kGold:kCyan),
     onTap:(){ Navigator.pop(c); f(); });
   void _msg(String m)=>ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text(m)));
   Future<void> _share(List<String> paths) async {
-    await showModalBottomSheet(context:context, backgroundColor:kCard, builder:(c)=>SafeArea(child:Wrap(children:[
-      ListTile(leading:const Icon(Icons.send,color:kCyan), title:const Text('PasaArchivos (dentro de la app)'),
-        subtitle:const Text('Red local o internet, directo'), onTap:(){ Navigator.pop(c);
+    await showModalBottomSheet(context:context, backgroundColor:Colors.transparent, isScrollControlled:true,
+      builder:(c)=>ElectricMenuSheet(title:'Compartir', children:[
+      ElectricMenuItem(icon:Icons.send, label:'PasaArchivos (dentro de la app)', autofocus:true,
+        subtitle:'Red local o internet, directo', onTap:(){ Navigator.pop(c);
           Navigator.push(context, MaterialPageRoute(builder:(_)=>PasaShareScreen(paths:paths))); }),
-      ListTile(leading:const Icon(Icons.share,color:kGold), title:const Text('Compartir de Android'),
+      ElectricMenuItem(icon:Icons.share, label:'Compartir de Android', color:kGold,
         onTap:(){ Navigator.pop(c); Share.shareXFiles(paths.map((p)=>XFile(p)).toList()); }),
-    ]))); }
+    ])); }
   Future<void> _rename(FileItem it) async { final ctrl=TextEditingController(text:it.name);
     final ok=await showDialog<bool>(context:context, builder:(c)=>AlertDialog(title:const Text('Renombrar'),
       content:TextField(controller:ctrl, autofocus:true),

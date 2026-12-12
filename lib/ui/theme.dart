@@ -74,6 +74,44 @@ ThemeData mauriTheme() => ThemeData.dark(useMaterial3: true).copyWith(
         behavior: SnackBarBehavior.floating,
       ),
       focusColor: kCyan.withOpacity(.30),
+      // Menús (v2.0.6, pedido de Mauricio: que se vean muy bien):
+      // hojas inferiores y menús emergentes en cristal eléctrico 3D,
+      // con borde cian, contraste alto y foco visible en TV.
+      bottomSheetTheme: BottomSheetThemeData(
+        backgroundColor: Colors.transparent,
+        modalBackgroundColor: Colors.transparent,
+        surfaceTintColor: Colors.transparent,
+        elevation: 24,
+        shape: RoundedRectangleBorder(
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
+          side: BorderSide(color: kCyan.withOpacity(.55), width: 1.4),
+        ),
+      ),
+      popupMenuTheme: PopupMenuThemeData(
+        color: kCard2,
+        surfaceTintColor: Colors.transparent,
+        elevation: 18,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(18),
+          side: BorderSide(color: kCyan.withOpacity(.55), width: 1.2),
+        ),
+        textStyle: const TextStyle(
+            color: Colors.white, fontSize: 16, fontWeight: FontWeight.w600),
+      ),
+      listTileTheme: ListTileThemeData(
+        iconColor: kCyan,
+        textColor: Colors.white,
+        minTileHeight: 60,
+        contentPadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 4),
+        titleTextStyle: const TextStyle(
+            color: Colors.white, fontSize: 16.5, fontWeight: FontWeight.w600),
+        subtitleTextStyle:
+            TextStyle(color: Colors.white.withOpacity(.68), fontSize: 13.5),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        focusColor: kCyan.withOpacity(.28),
+        hoverColor: kCyan.withOpacity(.14),
+        selectedTileColor: kCyan.withOpacity(.18),
+      ),
       dividerColor: kCyan.withOpacity(.18),
     );
 
@@ -828,6 +866,175 @@ class SectionTitle extends StatelessWidget {
               ),
             ),
           ],
+        ),
+      );
+}
+
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Menús eléctricos 3D (v2.0.6): hoja inferior de cristal con asa, título,
+// separadores luminosos y opciones como tarjetas con icono esfera, descarga
+// eléctrica al tocar y foco D-pad muy visible en TV.
+// Uso: showModalBottomSheet(backgroundColor: Colors.transparent,
+//   isScrollControlled: true,
+//   builder: (_) => ElectricMenuSheet(title: '…', children: [
+//     ElectricMenuItem(icon: Icons.open_in_new, label: 'Abrir', onTap: …),
+//   ]))
+// ─────────────────────────────────────────────────────────────────────────────
+class ElectricMenuSheet extends StatelessWidget {
+  final String? title;
+  final String? subtitle;
+  final List<Widget> children;
+  const ElectricMenuSheet({super.key, this.title, this.subtitle, required this.children});
+
+  @override
+  Widget build(BuildContext context) {
+    final maxH = MediaQuery.sizeOf(context).height * .82;
+    return Container(
+      constraints: BoxConstraints(maxHeight: maxH),
+      decoration: BoxDecoration(
+        gradient: const LinearGradient(
+          colors: [Color(0xFF0B2E55), Color(0xFF07203C), Color(0xFF030F22)],
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+        ),
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
+        border: Border(
+          top: BorderSide(color: kCyan.withOpacity(.75), width: 1.6),
+          left: BorderSide(color: kCyan.withOpacity(.35)),
+          right: BorderSide(color: kCyan.withOpacity(.35)),
+        ),
+        boxShadow: [
+          BoxShadow(color: kCyan.withOpacity(.35), blurRadius: 28, offset: const Offset(0, -6)),
+          const BoxShadow(color: Colors.black87, blurRadius: 24, offset: Offset(0, -4)),
+        ],
+      ),
+      child: SafeArea(
+        top: false,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const SizedBox(height: 10),
+            Container(
+              width: 52,
+              height: 5,
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(3),
+                gradient: const LinearGradient(colors: [kCyan, kBlue]),
+                boxShadow: [BoxShadow(color: kCyan.withOpacity(.7), blurRadius: 8)],
+              ),
+            ),
+            if (title != null) ...[
+              const SizedBox(height: 14),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 22),
+                child: Column(
+                  children: [
+                    Text(title!,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(
+                            fontSize: 17,
+                            fontWeight: FontWeight.w800,
+                            color: Colors.white,
+                            shadows: [Shadow(color: kCyan, blurRadius: 10)])),
+                    if (subtitle != null) ...[
+                      const SizedBox(height: 3),
+                      Text(subtitle!,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                              fontSize: 12.5, color: Colors.white.withOpacity(.62))),
+                    ],
+                  ],
+                ),
+              ),
+              const SizedBox(height: 12),
+              Container(
+                height: 1.4,
+                margin: const EdgeInsets.symmetric(horizontal: 22),
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(colors: [
+                    kCyan.withOpacity(0),
+                    kCyan.withOpacity(.8),
+                    kBlue.withOpacity(.8),
+                    kCyan.withOpacity(0),
+                  ]),
+                ),
+              ),
+            ],
+            Flexible(
+              child: ListView(
+                shrinkWrap: true,
+                padding: const EdgeInsets.fromLTRB(14, 12, 14, 16),
+                children: [
+                  for (var i = 0; i < children.length; i++) ...[
+                    if (i > 0) const SizedBox(height: 8),
+                    children[i],
+                  ],
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class ElectricMenuItem extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final String? subtitle;
+  final Color color;
+  final bool autofocus;
+  final VoidCallback onTap;
+  const ElectricMenuItem({
+    super.key,
+    required this.icon,
+    required this.label,
+    this.subtitle,
+    this.color = kCyan,
+    this.autofocus = false,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) => ElectricTap(
+        borderRadius: 16,
+        sparkColor: color,
+        autofocus: autofocus,
+        onTap: onTap,
+        builder: (_, focused) => Container(
+          decoration: card3d(focused: focused, radius: 16, accent: color),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          child: Row(
+            children: [
+              OrbIcon3D(icon: icon, color: color, size: 44),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(label,
+                        style: const TextStyle(
+                            fontSize: 16.5,
+                            fontWeight: FontWeight.w700,
+                            color: Colors.white)),
+                    if (subtitle != null)
+                      Text(subtitle!,
+                          style: TextStyle(
+                              fontSize: 13, color: Colors.white.withOpacity(.68))),
+                  ],
+                ),
+              ),
+              Icon(Icons.chevron_right,
+                  color: focused ? kCyan : Colors.white38, size: 22),
+            ],
+          ),
         ),
       );
 }

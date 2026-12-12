@@ -132,3 +132,32 @@ versión encima de la anterior sin desinstalar y sin perder datos.
   dirección WiFi local (copia la URL; comparte texto con la URL) y junto
   al código de sala por internet (copia el código; comparte texto con
   instrucciones y código). Misma firma estable.
+
+## v2.0.5 (2026-12-12) — segundo plano real
+- Servicio en primer plano nativo `KeepAliveService.kt` (tipo dataSync,
+  notificación persistente «MauriExplorerAr activo en segundo plano»,
+  wake lock parcial solo mientras activo). Antes el manifest declaraba
+  FOREGROUND_SERVICE pero no había servicio: Android podía matar los
+  servidores Dart al salir de la app.
+- Dart `lib/data/keep_alive.dart`: cuenta servidores encendidos
+  (LocalNode explorable/HTTP/PasaArchivos local, FTP, PasaArchivos
+  internet y explorar por internet); arranca el servicio con el primero
+  y lo para al apagarse el último. Al arrancar pide POST_NOTIFICATIONS
+  si falta (Android 13+).
+- Tarjeta «Mantener activa en segundo plano» en Servidor para explorar
+  y Servidores locales: comprueba la exención de optimización de
+  batería, muestra el estado y abre
+  ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS si falta (se refresca al
+  volver del ajuste). Permisos nuevos: FOREGROUND_SERVICE_DATA_SYNC y
+  REQUEST_IGNORE_BATTERY_OPTIMIZATIONS. Misma firma estable.
+
+## v2.0.6 (2026-12-12) — segundo plano + atrás a Local + menús
+- Incluye la v2.0.5 preparada (servicio en primer plano KeepAliveService,
+  wake lock mientras haya servidor, tarjeta de exención de batería).
+- Atrás/deslizar en BIBLIOTECA o RED lleva a LOCAL en vez de salir;
+  en LOCAL sigue preguntando «¿Deseas salir de la aplicación?».
+- Menús renovados: ElectricMenuSheet/ElectricMenuItem en theme.dart
+  (cristal eléctrico 3D, asa, título, separador luminoso, icono esfera,
+  descarga al tocar, foco D-pad visible) en explorador, búsqueda y
+  compartir; bottomSheet/popupMenu/listTileTheme globales a juego.
+  Misma firma estable de siempre.
