@@ -26,6 +26,7 @@ class _ES extends State<ExplorerScreen> {
   // Papelera también dentro de una carpeta eliminada (antes isTrash se
   // perdía al abrirla y no había Restaurar dentro).
   bool get isTrash => isInside(path, kTrashDir);
+  @override void dispose(){ _scroll.dispose(); super.dispose(); }
   @override void initState(){ super.initState(); path=widget.path;
     if(isLibrary){ sort=SortMode.date; asc=false; }
     storageRoots().then((r){ if(mounted) setState(()=>roots=r); });
@@ -403,7 +404,7 @@ class _ES extends State<ExplorerScreen> {
       if(FileSystemEntity.typeSync(cand)==FileSystemEntityType.notFound) return cand; i++; }
   }
   Future<void> _organize() async {
-    if(isLibrary || isTrash) return;
+    if(isLibrary || isTrash || isFixed) return;
     final files=items.where((e)=>!e.isDir).toList();
     if(files.isEmpty){ _msg('No hay archivos sueltos que organizar en esta carpeta'); return; }
     final groups=<String,List<FileItem>>{};
@@ -532,8 +533,8 @@ class _ES extends State<ExplorerScreen> {
               FilledButton(onPressed:()=>Navigator.pop(c2,true), child:const Text('Vaciar'))]));
           if(ok==true){ final (done,errors)=await emptyTrash(); selected.clear();
             _msg(errors==0?'Papelera vaciada ($done elemento(s))':'Vaciados $done · $errors con error'); _load(); } }),
-        if(!isLibrary && !isTrash) IconButton(icon:const Icon(Icons.auto_awesome_motion, color:kCyan), tooltip:'Organizar por tipo', onPressed:_organize),
-        if(!isLibrary && !isTrash) IconButton(icon:const Icon(Icons.settings_backup_restore, color:kGold), tooltip:'Restablecer organización', onPressed:_restoreOrganize),
+        if(!isLibrary && !isTrash && !isFixed) IconButton(icon:const Icon(Icons.auto_awesome_motion, color:kCyan), tooltip:'Organizar por tipo', onPressed:_organize),
+        if(!isLibrary && !isTrash && !isFixed) IconButton(icon:const Icon(Icons.settings_backup_restore, color:kGold), tooltip:'Restablecer organización', onPressed:_restoreOrganize),
         IconButton(icon:const Icon(Icons.search), tooltip:'Buscar en todo', onPressed:()=>Navigator.push(context, MaterialPageRoute(builder:(_)=>SearchScreen(currentFolder:path)))),
         IconButton(icon:Icon(grid?Icons.view_list:Icons.grid_view), onPressed:()=>setState(()=>grid=!grid)),
         PopupMenuButton<String>(onSelected:(v) async { switch(v){
@@ -550,10 +551,10 @@ class _ES extends State<ExplorerScreen> {
           CheckedPopupMenuItem(value:'type', checked:sort==SortMode.type, child:const Text('Ordenar por tipo')),
           PopupMenuItem(value:'asc', child:Text(asc?'Orden: ascendente (tocar para descendente)':'Orden: descendente (tocar para ascendente)')),
           if(!isTrash) PopupMenuItem(value:'hidden', child:Text(hidden?'Ocultar ocultos':'Mostrar ocultos')),
-          if(!isLibrary && !isTrash) const PopupMenuItem(value:'folder', child:Text('Nueva carpeta')),
-          if(!isLibrary && !isTrash) const PopupMenuItem(value:'file', child:Text('Nuevo archivo')),
-          if(!isLibrary && !isTrash) const PopupMenuItem(value:'organize', child:Text('Organizar por tipo')),
-          if(!isLibrary && !isTrash) const PopupMenuItem(value:'restoreOrg', child:Text('Restablecer organización')),
+          if(!isLibrary && !isTrash && !isFixed) const PopupMenuItem(value:'folder', child:Text('Nueva carpeta')),
+          if(!isLibrary && !isTrash && !isFixed) const PopupMenuItem(value:'file', child:Text('Nuevo archivo')),
+          if(!isLibrary && !isTrash && !isFixed) const PopupMenuItem(value:'organize', child:Text('Organizar por tipo')),
+          if(!isLibrary && !isTrash && !isFixed) const PopupMenuItem(value:'restoreOrg', child:Text('Restablecer organización')),
         ])]),
       body: Column(children:[
         if(!isLibrary && !isTrash && !isFixed) RootsChips(current:path, onPick:_goPath),
