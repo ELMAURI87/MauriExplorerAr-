@@ -238,6 +238,10 @@ class _ES extends State<ExplorerScreen> {
       }
     }
     if(mounted) Navigator.pop(context); // cierra progreso
+    try{ final s=await Store.load();
+      s['lastOrganize']={'folder':path,'at':DateTime.now().toIso8601String(),
+        'moves':moves.map((m)=>[m.$1,m.$2]).toList()};
+      await Store.save(s); }catch(_){}
     selected.clear(); await _load();
     if(!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(
@@ -259,8 +263,54 @@ class _ES extends State<ExplorerScreen> {
           try{ final d=Directory('$path/$name');
             if(await d.exists() && await d.list().isEmpty) await d.delete(); }catch(_){}
         }
+        try{ final s=await Store.load(); s.remove('lastOrganize'); await Store.save(s); }catch(_){}
         await _load(); _msg('Deshecho: $back archivo(s) de vuelta');
       })));
+  }
+
+  // ── Restablecer organización (pedido de Mauricio): devuelve cada
+  // archivo de la última organización a su sitio original, usando el
+  // registro guardado (origen/destino), con confirmación y aviso de
+  // los que ya no estén.
+  Future<void> _restoreOrganize() async {
+    Map<String,dynamic>? reg;
+    try{ final s=await Store.load();
+      reg=(s['lastOrganize'] as Map?)?.cast<String,dynamic>(); }catch(_){}
+    final moves=((reg?['moves'] as List?)??[])
+        .map((e)=>(e as List).map((x)=>'$x').toList())
+        .where((e)=>e.length==2).toList();
+    if(reg==null || moves.isEmpty){
+      _msg('No hay ninguna organización guardada que restablecer'); return; }
+    final folder='${reg['folder']??''}';
+    final missing=moves.where((m)=>!File(m[1]).existsSync()).length;
+    if(!mounted) return;
+    final ok=await showDialog<bool>(context:context, builder:(c)=>AlertDialog(
+      icon:const OrbIcon3D(icon:Icons.settings_backup_restore, color:kGold, size:56),
+      title:const Text('Restablecer organización'),
+      content:Text('Se devolverán ${moves.length-missing} archivo(s) a su lugar original en:\n$folder'
+        '${missing>0?'\n\n⚠ $missing archivo(s) ya no están donde se organizaron y no se podrán devolver.':''}'),
+      actions:[TextButton(onPressed:()=>Navigator.pop(c,false), child:const Text('Cancelar')),
+        FilledButton(onPressed:()=>Navigator.pop(c,true), child:const Text('Restablecer'))]));
+    if(ok!=true || !mounted) return;
+    var back=0; var gone=0; final dirs=<String>{};
+    for(final m in moves.reversed){
+      dirs.add(File(m[1]).parent.path);
+      try{
+        if(!await File(m[1]).exists()){ gone++; continue; }
+        await Directory(File(m[0]).parent.path).create(recursive:true);
+        final target=_uniquePath(m[0]);
+        try{ await File(m[1]).rename(target); }
+        catch(_){ await File(m[1]).copy(target); await File(m[1]).delete(); }
+        back++;
+      }catch(_){ gone++; }
+    }
+    for(final d in dirs){
+      try{ final dir=Directory(d);
+        if(await dir.exists() && await dir.list().isEmpty) await dir.delete(); }catch(_){}
+    }
+    try{ final s=await Store.load(); s.remove('lastOrganize'); await Store.save(s); }catch(_){}
+    await _load();
+    _msg('Restablecidos $back archivo(s) a su lugar${gone>0?' · $gone ya no estaban':''}');
   }
   IconData _icon(FileItem it){ if(it.isDir) return Icons.folder; if(imageExts.contains(it.ext)) return Icons.image;
     if(videoExts.contains(it.ext)) return Icons.movie; if(audioExts.contains(it.ext)) return Icons.music_note;
@@ -276,6 +326,7 @@ class _ES extends State<ExplorerScreen> {
               FilledButton(onPressed:()=>Navigator.pop(c2,true), child:const Text('Vaciar'))]));
           if(ok==true){ await emptyTrash(); selected.clear(); _msg('Papelera vaciada'); _load(); } }),
         if(!isLibrary && !isTrash) IconButton(icon:const Icon(Icons.auto_awesome_motion, color:kCyan), tooltip:'Organizar por tipo', onPressed:_organize),
+        if(!isLibrary && !isTrash) IconButton(icon:const Icon(Icons.settings_backup_restore, color:kGold), tooltip:'Restablecer organización', onPressed:_restoreOrganize),
         IconButton(icon:const Icon(Icons.search), tooltip:'Buscar en todo', onPressed:()=>Navigator.push(context, MaterialPageRoute(builder:(_)=>SearchScreen(currentFolder:path)))),
         IconButton(icon:Icon(grid?Icons.view_list:Icons.grid_view), onPressed:()=>setState(()=>grid=!grid)),
         PopupMenuButton<String>(onSelected:(v) async { switch(v){
@@ -283,7 +334,8 @@ class _ES extends State<ExplorerScreen> {
           case 'name': sort=SortMode.name; break; case 'date': sort=SortMode.date; break;
           case 'size': sort=SortMode.size; break; case 'type': sort=SortMode.type; break;
           case 'folder': await _create(true); return; case 'file': await _create(false); return;
-          case 'organize': await _organize(); return; }
+          case 'organize': await _organize(); return;
+          case 'restoreOrg': await _restoreOrganize(); return; }
           if(isLibrary){ if(mounted) setState((){}); } else _load(); }, itemBuilder:(_)=>[
           const PopupMenuItem(value:'name', child:Text('Ordenar por nombre')),
           const PopupMenuItem(value:'date', child:Text('Ordenar por fecha')),
@@ -294,6 +346,7 @@ class _ES extends State<ExplorerScreen> {
           if(!isLibrary && !isTrash) const PopupMenuItem(value:'folder', child:Text('Nueva carpeta')),
           if(!isLibrary && !isTrash) const PopupMenuItem(value:'file', child:Text('Nuevo archivo')),
           if(!isLibrary && !isTrash) const PopupMenuItem(value:'organize', child:Text('Organizar por tipo')),
+          if(!isLibrary && !isTrash) const PopupMenuItem(value:'restoreOrg', child:Text('Restablecer organización')),
         ])]),
       body: Column(children:[
         if(!isLibrary) SingleChildScrollView(scrollDirection:Axis.horizontal, padding:const EdgeInsets.symmetric(horizontal:8),
