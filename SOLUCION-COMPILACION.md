@@ -110,3 +110,6 @@ versión encima de la anterior sin desinstalar y sin perder datos.
   `android/app/mauriexplorer.jks` en repo, CN=Mauricio Flores, huella
   7d4e3866…78ac7, debug+release, guardián en workflow). No tocar el
   keystore jamás: cada versión se instala encima sin perder datos.
+
+## v2.0.2 (2026-12-12) — color de carpetas
+- Carpetas en lima eléctrico `kFolder` (0xFFB6FF00), color único que ningún tipo de archivo usa (antes ámbar, parecido al naranja de comprimidos). Aplicado en FileIcon3D y en iconos de carpeta de comprimidos/red/búsqueda. Misma firma estable.

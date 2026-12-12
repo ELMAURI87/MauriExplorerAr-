@@ -797,7 +797,7 @@ class _FilePickerState extends State<_FilePickerScreen> {
                                   it.isDir
                                       ? Icons.folder
                                       : Icons.insert_drive_file,
-                                  color: it.isDir ? kGold : kCyan,
+                                  color: it.isDir ? kFolder : kCyan,
                                   size: 36),
                               const SizedBox(width: 12),
                               Expanded(
@@ -2713,7 +2713,7 @@ class _FtpClientState extends State<FtpClientScreen> {
                 onLong: () => _entryMenu(e),
                 child: Row(children: [
                   Icon(e.isDir ? Icons.folder : Icons.insert_drive_file,
-                      color: e.isDir ? kGold : kCyan, size: 38),
+                      color: e.isDir ? kFolder : kCyan, size: 38),
                   const SizedBox(width: 12),
                   Expanded(
                     child: Column(
@@ -3124,7 +3124,7 @@ class _WebDavState extends State<WebDavClientScreen> {
                 onLong: () => _entryMenu(e),
                 child: Row(children: [
                   Icon(e.isDir ? Icons.folder : Icons.insert_drive_file,
-                      color: e.isDir ? kGold : kCyan, size: 38),
+                      color: e.isDir ? kFolder : kCyan, size: 38),
                   const SizedBox(width: 12),
                   Expanded(
                     child: Column(

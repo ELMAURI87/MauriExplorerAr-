@@ -310,7 +310,7 @@ class _FolderPickerState extends State<_FolderPickerScreen> {
                             _load();
                           },
                           child: Row(children: [
-                            const Icon(Icons.folder, color: kGold, size: 36),
+                            const Icon(Icons.folder, color: kFolder, size: 36),
                             const SizedBox(width: 12),
                             Expanded(child: Text(dirs[i].name)),
                             const Icon(Icons.chevron_right,
@@ -886,7 +886,7 @@ class _ArchiveState extends State<ArchiveScreen> {
                                   onLong: () => _entryMenu(e),
                                   child: Row(children: [
                                     Icon(_icon(e),
-                                        color: e.isFile ? kCyan : kGold,
+                                        color: e.isFile ? kCyan : kFolder,
                                         size: 40),
                                     const SizedBox(width: 12),
                                     Expanded(

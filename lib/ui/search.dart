@@ -889,7 +889,7 @@ class _SearchState extends State<SearchScreen> {
                             )
                           else
                             Icon(_icon(e),
-                                color: e.isDir ? kGold : kCyan, size: 40),
+                                color: e.isDir ? kFolder : kCyan, size: 40),
                           const SizedBox(width: 12),
                           Expanded(
                             child: Column(
