@@ -794,45 +794,47 @@ class _SearchState extends State<SearchScreen> {
         ),
         if (building) const LinearProgressIndicator(color: kCyan),
         if (selected.isNotEmpty)
-          Container(
-            color: kCard2,
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-            child: Row(children: [
-              Expanded(child: Text('${selected.length} seleccionado(s)')),
-              IconButton(
-                icon: const Icon(Icons.copy, color: kCyan),
-                tooltip: 'Copiar',
-                onPressed: () => _copyMove(selected.toList(), move: false),
-              ),
-              IconButton(
-                icon: const Icon(Icons.content_cut, color: kCyan),
-                tooltip: 'Mover',
-                onPressed: () => _copyMove(selected.toList(), move: true),
-              ),
-              IconButton(
-                icon: const Icon(Icons.archive, color: kCyan),
-                tooltip: 'Comprimir a ZIP',
-                onPressed: () async {
-                  final zip = await compressToZip(context, selected.toList());
-                  if (zip != null) _buildIndex();
-                },
-              ),
-              IconButton(
-                icon: const Icon(Icons.share, color: kCyan),
-                tooltip: 'Compartir',
-                onPressed: () => showShareSheet(context, selected.toList()),
-              ),
-              IconButton(
-                icon: const Icon(Icons.delete, color: kGold),
-                tooltip: 'Eliminar',
-                onPressed: () => _delete(selected.toList()),
-              ),
-              IconButton(
-                icon: const Icon(Icons.close),
-                tooltip: 'Limpiar selección',
-                onPressed: () => setState(() => selected.clear()),
-              ),
-            ]),
+          SelectionActionBar(
+            count: selected.length,
+            onClear: () => setState(() => selected.clear()),
+            actions: [
+              SelAction(Icons.delete, 'Eliminar',
+                  () => _delete(selected.toList()), color: kRed),
+              SelAction(Icons.copy, 'Copiar',
+                  () => _copyMove(selected.toList(), move: false)),
+              SelAction(Icons.content_cut, 'Mover',
+                  () => _copyMove(selected.toList(), move: true)),
+              SelAction(Icons.share, 'Compartir',
+                  () => showShareSheet(context, selected.toList()),
+                  color: kGold),
+              SelAction(Icons.archive, 'Comprimir', () async {
+                final zip = await compressToZip(context, selected.toList());
+                if (zip != null) _buildIndex();
+              }),
+              if (selected.length == 1)
+                SelAction(Icons.drive_file_rename_outline, 'Renombrar', () {
+                  final e = index.where((x) => x.path == selected.first).firstOrNull;
+                  if (e != null) _rename(e);
+                }),
+              SelAction(Icons.info, 'Propiedades', () {
+                final sel = index.where((x) => selected.contains(x.path)).toList();
+                if (sel.length == 1) { _props(sel.first); return; }
+                final total = sel.where((x) => !x.isDir)
+                    .fold<int>(0, (a, x) => a + x.size);
+                showDialog<void>(context: context, builder: (c) => AlertDialog(
+                  title: Text('${sel.length} elementos'),
+                  content: Text('Carpetas: ${sel.where((x) => x.isDir).length}\n'
+                      'Archivos: ${sel.where((x) => !x.isDir).length}\n'
+                      'Tamaño total: ${fmtSize(total)}'),
+                  actions: [FilledButton(onPressed: () => Navigator.pop(c),
+                      child: const Text('Cerrar'))],
+                ));
+              }),
+              SelAction(Icons.select_all, 'Seleccionar todo',
+                  () => setState(() =>
+                      selected.addAll(results.map((e) => e.path))),
+                  color: kGreen),
+            ],
           ),
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),

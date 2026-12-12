@@ -1035,3 +1035,70 @@ class ElectricMenuItem extends StatelessWidget {
         ),
       );
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Barra de acciones de selección múltiple (explorador/biblioteca/búsqueda):
+// botones CON ETIQUETA, bien visibles, desplazables en horizontal y
+// enfocables con D-pad en TV (foco dorado). Pedida por Mauricio al ver que
+// con 49 seleccionados no aparecía ningún botón de acción.
+// ─────────────────────────────────────────────────────────────────────────────
+class SelAction {
+  final IconData icon; final String label; final Color color;
+  final VoidCallback? onPressed;
+  const SelAction(this.icon, this.label, this.onPressed, {this.color = kCyan});
+}
+
+class SelectionActionBar extends StatelessWidget {
+  final int count; final List<SelAction> actions; final VoidCallback onClear;
+  const SelectionActionBar({super.key, required this.count,
+      required this.actions, required this.onClear});
+  @override
+  Widget build(BuildContext context) => Container(
+        margin: const EdgeInsets.fromLTRB(10, 6, 10, 6),
+        padding: const EdgeInsets.fromLTRB(12, 8, 6, 8),
+        decoration: BoxDecoration(
+          gradient: const LinearGradient(colors: [kCard2, kCard]),
+          borderRadius: BorderRadius.circular(18),
+          border: Border.all(color: kCyan.withOpacity(.65), width: 1.4),
+          boxShadow: [BoxShadow(color: kCyan.withOpacity(.30),
+              blurRadius: 16, offset: const Offset(0, 4))],
+        ),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Row(children: [
+            const Icon(Icons.check_circle, color: kGreen, size: 20),
+            const SizedBox(width: 8),
+            Expanded(child: Text('$count seleccionado(s)',
+                style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 15))),
+            IconButton(icon: const Icon(Icons.close), tooltip: 'Limpiar selección',
+                onPressed: onClear),
+          ]),
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(children: [
+              for (final a in actions) Padding(
+                padding: const EdgeInsets.only(right: 8),
+                child: FilledButton.icon(
+                  autofocus: a.label.startsWith('Eliminar'),
+                  onPressed: a.onPressed,
+                  icon: Icon(a.icon, size: 19),
+                  label: Text(a.label,
+                      style: const TextStyle(fontWeight: FontWeight.w700)),
+                  style: FilledButton.styleFrom(
+                    backgroundColor: a.color,
+                    foregroundColor: const Color(0xFF02131F),
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14)),
+                  ).copyWith(
+                    side: WidgetStateProperty.resolveWith((s) =>
+                        s.contains(WidgetState.focused)
+                            ? const BorderSide(color: kGold, width: 3)
+                            : BorderSide.none),
+                  ),
+                ),
+              ),
+            ]),
+          ),
+        ]),
+      );
+}

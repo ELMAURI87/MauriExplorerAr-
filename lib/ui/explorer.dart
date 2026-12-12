@@ -154,6 +154,69 @@ class _ES extends State<ExplorerScreen> {
         builder:(_)=>ExplorerScreen(title:'Carpeta', path:File(it.path).parent.path)))),
       _mi(c, Icons.info, 'Propiedades', ()=>_props(it)),
     ])); }
+
+  // ── Barra de selección múltiple completa y visible (explorador y
+  // BIBLIOTECA comparten esta pantalla): eliminar, copiar, mover,
+  // compartir, comprimir, renombrar (si uno), propiedades y todo.
+  Future<void> _deleteSelected() async {
+    final sel=selected.toList();
+    final ok=await showDialog<bool>(context:context, builder:(c)=>AlertDialog(
+      title:const Text('Eliminar'),
+      content:Text('¿Mover ${sel.length} elemento(s) a la papelera de MauriExplorerAr?'),
+      actions:[TextButton(onPressed:()=>Navigator.pop(c,false), child:const Text('Cancelar')),
+        FilledButton(onPressed:()=>Navigator.pop(c,true), child:const Text('Eliminar'))]));
+    if(ok!=true) return;
+    var done=0; for(final x in sel){ try{ await trashEntity(x); done++; }catch(_){} }
+    selected.clear(); _msg('$done elemento(s) movidos a la Papelera'); _load();
+  }
+  void _propsSelected() {
+    final sel=items.where((e)=>selected.contains(e.path)).toList();
+    if(sel.length==1){ _props(sel.first); return; }
+    final total=sel.where((e)=>!e.isDir).fold<int>(0,(a,e)=>a+e.size);
+    showDialog(context:context, builder:(c)=>AlertDialog(
+      title:Text('${sel.length} elementos'),
+      content:Text('Carpetas: ${sel.where((e)=>e.isDir).length}\n'
+        'Archivos: ${sel.where((e)=>!e.isDir).length}\n'
+        'Tamaño total: ${fmtSize(total)}'),
+      actions:[FilledButton(onPressed:()=>Navigator.pop(c), child:const Text('Cerrar'))]));
+  }
+  Widget _selectionBar() {
+    final sel=selected.toList();
+    final one=sel.length==1 ? items.where((e)=>e.path==sel.first).firstOrNull : null;
+    return SelectionActionBar(count:sel.length,
+      onClear:()=>setState(()=>selected.clear()),
+      actions: isTrash ? [
+        SelAction(Icons.restore_from_trash,'Restaurar',() async {
+          for(final x in sel){ try{ await restoreFromTrash(x); }catch(_){} }
+          selected.clear(); _msg('Restaurado(s)'); _load(); }, color:kGreen),
+        SelAction(Icons.delete_forever,'Eliminar definitivo',() async {
+          final ok=await showDialog<bool>(context:context, builder:(c)=>AlertDialog(
+            title:const Text('Eliminar definitivo'),
+            content:Text('Se borrarán ${sel.length} elemento(s) para siempre. No se puede deshacer.'),
+            actions:[TextButton(onPressed:()=>Navigator.pop(c,false), child:const Text('Cancelar')),
+              FilledButton(onPressed:()=>Navigator.pop(c,true), child:const Text('Eliminar'))]));
+          if(ok==true){ for(final x in sel) await deleteFromTrash(x);
+            selected.clear(); _msg('Eliminado definitivo'); _load(); } }, color:kRed),
+        SelAction(Icons.select_all,'Seleccionar todo',
+          ()=>setState(()=>selected.addAll(displayed.map((e)=>e.path)))),
+        SelAction(Icons.info,'Propiedades',_propsSelected),
+      ] : [
+        SelAction(Icons.delete,'Eliminar',_deleteSelected, color:kRed),
+        SelAction(Icons.copy,'Copiar',(){ clipboard=sel; cut=false;
+          _msg('${sel.length} copiado(s): entra en la carpeta destino y pulsa Pegar aquí'); setState((){}); }),
+        SelAction(Icons.content_cut,'Mover',(){ clipboard=sel; cut=true;
+          _msg('Entra en la carpeta destino y pulsa Pegar aquí'); setState((){}); }),
+        SelAction(Icons.share,'Compartir',()=>_share(sel), color:kGold),
+        SelAction(Icons.archive,'Comprimir',() async {
+          await compressToZip(context, sel,
+            destDir: isLibrary?File(sel.first).parent.path:path);
+          selected.clear(); _load(); }),
+        if(one!=null) SelAction(Icons.drive_file_rename_outline,'Renombrar',()=>_rename(one)),
+        SelAction(Icons.info,'Propiedades',_propsSelected),
+        SelAction(Icons.select_all,'Seleccionar todo',
+          ()=>setState(()=>selected.addAll(displayed.map((e)=>e.path))), color:kGreen),
+      ]);
+  }
   Widget _mi(BuildContext c, IconData i, String t, VoidCallback f)=>ElectricMenuItem(icon:i, label:t,
     color: t.startsWith('Eliminar')?kRed:(t=='Compartir'?kGold:kCyan),
     onTap:(){ Navigator.pop(c); f(); });
@@ -365,12 +428,20 @@ class _ES extends State<ExplorerScreen> {
           child: TextField(decoration:const InputDecoration(prefixIcon:Icon(Icons.search), hintText:'Buscar en esta carpeta…',
             border:OutlineInputBorder(borderRadius:BorderRadius.all(Radius.circular(14)))),
             onChanged:(v)=>setState(()=>filter=v))),
-        if(selected.isNotEmpty || clipboard.isNotEmpty) Container(color:kCard2, padding:const EdgeInsets.all(8),
-          child: Row(children:[ Expanded(child:Text(selected.isNotEmpty?'${selected.length} seleccionado(s)':'${clipboard.length} en portapapeles')),
-            if(clipboard.isNotEmpty) FilledButton(onPressed:() async {
+        if(selected.isNotEmpty) _selectionBar(),
+        if(clipboard.isNotEmpty) Container(
+          margin:const EdgeInsets.fromLTRB(10,2,10,6), padding:const EdgeInsets.all(10),
+          decoration:BoxDecoration(color:kCard2, borderRadius:BorderRadius.circular(16),
+            border:Border.all(color:kGold.withOpacity(.7))),
+          child: Row(children:[ const Icon(Icons.content_paste, color:kGold), const SizedBox(width:8),
+            Expanded(child:Text('${clipboard.length} en portapapeles (${cut?'mover':'copiar'})',
+              style:const TextStyle(fontWeight:FontWeight.w700))),
+            FilledButton.icon(icon:const Icon(Icons.paste), label:const Text('Pegar aquí'),
+              onPressed:() async {
               final dest=isLibrary?'/storage/emulated/0/Download':path; for(final p in clipboard) cut?await moveEntity(p,dest):await copyEntity(p,dest);
-              clipboard=[]; selected.clear(); _load(); }, child:const Text('Pegar aquí')),
-            IconButton(icon:const Icon(Icons.close), onPressed:()=>setState((){selected.clear(); clipboard=[];})) ])),
+              clipboard=[]; selected.clear(); _msg('Pegado en $dest'); _load(); }),
+            IconButton(icon:const Icon(Icons.close), tooltip:'Cancelar portapapeles',
+              onPressed:()=>setState(()=>clipboard=[])) ])),
         Expanded(child: loading
           ? Center(child: Column(mainAxisSize:MainAxisSize.min, children:[
               const CircularProgressIndicator(), const SizedBox(height:16),
@@ -421,9 +492,13 @@ class _ES extends State<ExplorerScreen> {
         if(favs.contains(it.path)) const Icon(Icons.star, color:kGold),
         if(selected.contains(it.path)) const Icon(Icons.check_circle, color:kGreen),
         IconButton(icon:const Icon(Icons.more_vert), onPressed:()=>_menu(it)) ])));
-  Widget _tile(FileItem it)=>FocusCard(onTap:()=>_open(it), onLong:(){ setState(()=>selected.add(it.path)); _menu(it); },
-    child: Column(mainAxisAlignment:MainAxisAlignment.center, children:[ _thumb(it),
-      Text(it.name, maxLines:2, overflow:TextOverflow.ellipsis, textAlign:TextAlign.center, style:const TextStyle(fontSize:12)) ]));
+  Widget _tile(FileItem it)=>FocusCard(
+    onTap:(){ if(selected.isNotEmpty){ setState(()=>selected.contains(it.path)?selected.remove(it.path):selected.add(it.path)); } else _open(it); },
+    onLong:(){ setState(()=>selected.add(it.path)); _menu(it); },
+    child: Stack(children:[ Column(mainAxisAlignment:MainAxisAlignment.center, children:[ _thumb(it),
+      Text(it.name, maxLines:2, overflow:TextOverflow.ellipsis, textAlign:TextAlign.center, style:const TextStyle(fontSize:12)) ]),
+      if(selected.contains(it.path)) const Positioned(top:0, right:0,
+        child:Icon(Icons.check_circle, color:kGreen, size:26)) ]));
 }
 
 

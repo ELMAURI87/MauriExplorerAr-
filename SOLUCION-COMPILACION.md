@@ -184,3 +184,16 @@ versión encima de la anterior sin desinstalar y sin perder datos.
   cacheExtent y RepaintBoundary por fila, caché de imágenes ampliada
   (400 / 96 MB), stat de biblioteca en isolate (compute) y miniaturas
   con caché memoria+disco y máximo 4 generaciones simultáneas.
+
+## v2.0.9 (2026-12-12) — barra de selección múltiple
+- Al seleccionar varios (49 en la prueba de Mauricio) solo salía el
+  contador y una X: no había botones. Ahora barra completa y visible
+  `SelectionActionBar`/`SelAction` en theme.dart (botones con etiqueta,
+  scroll horizontal, foco D-pad dorado en TV) en explorador y
+  BIBLIOTECA (misma ExplorerScreen) y en búsqueda: Eliminar a papelera
+  (con confirmación), Copiar, Mover, Compartir, Comprimir, Renombrar
+  (si uno), Propiedades (resumen con tamaño total si varios) y
+  Seleccionar todo. En Papelera: Restaurar, Eliminar definitivo,
+  Seleccionar todo y Propiedades. Portapapeles con barra propia
+  «Pegar aquí». Cuadrícula: tocar también marca/desmarca en selección.
+  Misma firma estable de siempre.
