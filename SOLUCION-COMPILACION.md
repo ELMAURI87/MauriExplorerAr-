@@ -122,3 +122,7 @@ versión encima de la anterior sin desinstalar y sin perder datos.
   eléctrico brillante 0xFFB6FF00 de v2.0.2 (Mauricio: muy brillante).
   Sigue siendo color único: ningún tipo de archivo lo usa (audio verde
   0xFF00E676, APK verde Android 0xFF3DDC84). Misma firma estable.
+- Inicio: tarjeta de almacenamiento interno arriba y debajo la tarjeta
+  LOCAL/BIBLIOTECA/RED. Atrás/deslizar atrás en inicio abre diálogo
+  «¿Deseas salir de la aplicación?» (Cancelar/Salir) en vez de cerrar
+  de una vez (PopScope en HomeScreen).

@@ -175,16 +175,47 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
+  // ── Atrás en inicio: preguntar antes de salir (pedido de Mauricio:
+  // deslizar atrás no debe cerrar la app de una vez).
+  Future<void> _confirmExit() async {
+    final exit = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        icon: const OrbIcon3D(icon: Icons.exit_to_app, color: kCyan, size: 56),
+        title: const Text('Salir de MauriExplorerAr'),
+        content: const Text('¿Deseas salir de la aplicación?'),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(c, false),
+              child: const Text('Cancelar')),
+          FilledButton(
+              onPressed: () => Navigator.pop(c, true),
+              child: const Text('Salir')),
+        ],
+      ),
+    );
+    if (exit == true) await SystemNavigator.pop();
+  }
+
   @override
   Widget build(BuildContext context) {
     final isTv = MediaQuery.sizeOf(context).width >= 900;
-    return Scaffold(
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _confirmExit();
+      },
+      child: Scaffold(
       body: ElectricBackground(
         child: SafeArea(
           child: ListView(
             padding: EdgeInsets.symmetric(horizontal: isTv ? 48 : 18, vertical: 16),
             children: [
               _header(),
+              const SizedBox(height: 18),
+              // Tarjeta de almacenamiento interno primero; debajo, la
+              // tarjeta LOCAL / BIBLIOTECA / RED (pedido de Mauricio).
+              _storageCard(),
               const SizedBox(height: 18),
               _tabs(),
               if (!_granted) ...[
@@ -239,6 +270,7 @@ class _HomeScreenState extends State<HomeScreen> {
             ],
           ),
         ),
+      ),
       ),
     );
   }
@@ -380,8 +412,6 @@ class _HomeScreenState extends State<HomeScreen> {
       key: const ValueKey('local'),
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        const SizedBox(height: 18),
-        _storageCard(),
         const SectionTitle('Explorar'),
         _grid(big, isTv, onTap: (cat) {
           if (cat.title == 'Papelera') { _openTrash(); return; }
