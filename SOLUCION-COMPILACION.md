@@ -276,3 +276,32 @@ versión encima de la anterior sin desinstalar y sin perder datos.
 - Misma firma estable de siempre. Pendientes honestos: listener de
   descargas de plataforma/blob y selector de archivos web en el
   navegador, RAR/7z internos, motores SFTP/SMB, PiP/subtítulos.
+
+## v2.0.15 (2026-12-12) — Favoritos no mostraba nada
+- Causa raíz: cada ExplorerScreen guardaba su propia copia del
+  conjunto de favoritos leída al abrirse y al marcar escribía esa
+  copia entera en store.json; como cada carpeta es una pantalla nueva
+  apilada, marcar en una borraba lo marcado en otra abierta debajo y
+  Favoritos salía vacío. Además el guardado del store era
+  writeAsString directo sin serializar: dos guardados a la vez (la
+  caché del índice de búsqueda y un favorito) podían truncarlo.
+- Corrección: clase `Favorites` en services.dart con estado único
+  compartido (ValueNotifier) para todas las pantallas; toda operación
+  (toggle/addAll/removeAll/remap/pruneMissing) relee el estado
+  guardado vía `Store.update` serializado y aplica solo su cambio;
+  `Store.save` ahora es atómico (temporal + renombrar) y serializado.
+  Rutas normalizadas (normPath) y migración de claves antiguas
+  (favorites/favoritos → favs).
+- UI: botón estrella visible en cada fila y en cuadrícula (antes solo
+  en el menú ⋮, sin aviso al guardar); aviso «Añadido a favoritos ⭐» /
+  «Quitado de favoritos»; acción Favoritos en la barra de selección
+  múltiple; menú ⋮ con «Añadir a favoritos»; búsqueda también puede
+  marcar favoritos y muestra la estrella (antes no podía).
+- Pantalla Favoritos: contador, estado vacío propio con instrucciones
+  y botón Explorar almacenamiento; los favoritos cuya ruta ya no
+  existe se cuentan y se pueden Limpiar (antes desaparecían en
+  silencio y la lista salía vacía sin explicación).
+- El favorito sigue al archivo al renombrar, mover, organizar/
+  restablecer, mandar a la Papelera y restaurar (remap con estado
+  fresco en explorador y búsqueda); al vaciar la Papelera o eliminar
+  definitivo se quita. Misma firma estable de siempre.

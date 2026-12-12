@@ -16,7 +16,10 @@ class ExplorerScreen extends StatefulWidget { final String title; final String p
 class _ES extends State<ExplorerScreen> {
   late String path; List<FileItem> items=[]; bool grid=false, hidden=false, asc=true, loading=true;
   SortMode sort=SortMode.name; String filter=''; final selected=<String>{};
-  Set<String> favs={};
+  // Favoritos: estado único compartido (Favorites), no una copia por
+  // pantalla (esa copia vieja borraba favoritos al marcar en otra).
+  Set<String> get favs => Favorites.current;
+  List<String> missingFavs=[];
   List<(String,String)> roots=const [('/storage/emulated/0','Interno')];
   String? error; String source='';
   int _loadGen=0;
@@ -26,8 +29,11 @@ class _ES extends State<ExplorerScreen> {
   // Papelera también dentro de una carpeta eliminada (antes isTrash se
   // perdía al abrirla y no había Restaurar dentro).
   bool get isTrash => isInside(path, kTrashDir);
-  @override void dispose(){ _scroll.dispose(); super.dispose(); }
+  @override void dispose(){ Favorites.notifier.removeListener(_onFavsChanged); _scroll.dispose(); super.dispose(); }
+  void _onFavsChanged(){ if(!mounted) return; if(isFixed){ _load(); } else setState((){}); }
   @override void initState(){ super.initState(); path=widget.path;
+    Favorites.ensureLoaded();
+    Favorites.notifier.addListener(_onFavsChanged);
     if(isLibrary){ sort=SortMode.date; asc=false; }
     storageRoots().then((r){ if(mounted) setState(()=>roots=r); });
     _load(); }
@@ -36,7 +42,7 @@ class _ES extends State<ExplorerScreen> {
     // Token de generación: una carga lenta de otra carpeta no puede
     // sobrescribir la actual.
     final gen=++_loadGen;
-    try { final store=await Store.load(); favs=((store['favs'] as List?)??[]).cast<String>().toSet(); } catch(_){}
+    await Favorites.ensureLoaded(); await Favorites.refresh();
     List<FileItem> loaded=[];
     try {
       if(isFixed) { loaded=await _loadFixed(); source='favoritos guardados'; }
@@ -52,15 +58,17 @@ class _ES extends State<ExplorerScreen> {
     selected.removeWhere((p)=>!items.any((e)=>e.path==p));
     setState(()=>loading=false); }
   Future<List<FileItem>> _loadFixed() async {
-    final out=<FileItem>[];
-    final store=await Store.load();
-    final paths=((store['favs'] as List?)??[]).cast<String>();
-    for(final p in paths){
+    final out=<FileItem>[]; final missing=<String>[];
+    await Favorites.refresh();
+    for(final p in Favorites.current){
       try{ final t=await FileSystemEntity.type(p);
-        if(t==FileSystemEntityType.notFound) continue;
+        if(t==FileSystemEntityType.notFound){ missing.add(p); continue; }
         final e=t==FileSystemEntityType.directory?Directory(p):File(p);
-        out.add(FileItem(e, await e.stat())); }catch(_){}
+        out.add(FileItem(e, await e.stat())); }catch(_){ missing.add(p); }
     }
+    // Los que ya no existen no desaparecen en silencio: se avisa y se
+    // pueden limpiar (antes la lista salía vacía sin explicación).
+    missingFavs=missing;
     out.sort((a,b){ if(a.isDir!=b.isDir) return a.isDir?-1:1;
       return a.name.toLowerCase().compareTo(b.name.toLowerCase()); });
     return out;
@@ -188,7 +196,7 @@ class _ES extends State<ExplorerScreen> {
       _mi(c, Icons.delete, multi?'Eliminar ${sel.length} (papelera)':'Eliminar (papelera)', () async {
         if(selected.isEmpty) selected.add(it.path);
         await _deleteSelected(); }),
-      _mi(c, Icons.star, favs.contains(it.path)?'Quitar de favoritos':'Favorito', ()=>_toggleFav(it)),
+      _mi(c, Favorites.contains(it.path)?Icons.star:Icons.star_border, Favorites.contains(it.path)?'Quitar de favoritos':'Añadir a favoritos', ()=>_toggleFav(it)),
       _mi(c, Icons.share, multi?'Compartir ${sel.length}':'Compartir', ()=>_share(sel)),
       _mi(c, Icons.archive, multi?'Comprimir ${sel.length} a ZIP':'Comprimir a ZIP', () async { await compressToZip(context, sel, destDir: isLibrary||isFixed?File(it.path).parent.path:path); _load(); }),
       if(archiveExts.contains(it.ext)) _mi(c, Icons.unarchive, 'Extraer…', ()=>Navigator.push(context, MaterialPageRoute(builder:(_)=>ArchiveScreen(path:it.path)))),
@@ -197,17 +205,22 @@ class _ES extends State<ExplorerScreen> {
       _mi(c, Icons.info, multi?'Propiedades (solo este)':'Propiedades', ()=>_props(it)),
     ])); }
   Future<void> _toggleFav(FileItem it) async {
-    final was=favs.contains(it.path);
-    setState(()=> was?favs.remove(it.path):favs.add(it.path));
-    try{ final s=await Store.load(); s['favs']=favs.toList(); await Store.save(s); }
-    catch(_){ if(mounted) setState(()=> was?favs.add(it.path):favs.remove(it.path));
-      _msg('No se pudo guardar el favorito (permiso de almacenamiento)'); }
-    if(isFixed) _load();
+    try{ final added=await Favorites.toggle(it.path);
+      _msg(added?'Añadido a favoritos ⭐':'Quitado de favoritos'); }
+    catch(_){ _msg('No se pudo guardar el favorito (permiso de almacenamiento)'); }
+    if(isFixed) _load(); else if(mounted) setState((){});
   }
-  Future<void> _saveFavs() async { try{ final s=await Store.load(); s['favs']=favs.toList(); await Store.save(s); }catch(_){} }
+  Future<void> _toggleFavSel(List<String> sel) async {
+    final allFav=sel.every((p)=>Favorites.contains(p));
+    try{ if(allFav){ await Favorites.removeAll(sel); _msg('Quitados de favoritos'); }
+      else { await Favorites.addAll(sel); _msg('Añadidos a favoritos ⭐'); } }
+    catch(_){ _msg('No se pudo guardar (permiso de almacenamiento)'); }
+    if(isFixed) _load(); else if(mounted) setState((){});
+  }
   Future<void> _restoreSel(List<String> sel) async {
     var done=0, errors=0; String? lastDest;
-    for(final x in sel){ try{ lastDest=await restoreFromTrash(x); done++; }catch(_){ errors++; } }
+    for(final x in sel){ try{ final dest=await restoreFromTrash(x); lastDest=dest; done++;
+      await Favorites.remap(x, dest); }catch(_){ errors++; } }
     selected.clear();
     _msg(done==1 && lastDest!=null ? 'Restaurado en $lastDest'
       : 'Restaurados $done de ${sel.length}${errors>0?' · $errors con error':''}');
@@ -221,9 +234,9 @@ class _ES extends State<ExplorerScreen> {
         FilledButton(onPressed:()=>Navigator.pop(c,true), child:const Text('Eliminar'))]));
     if(ok!=true) return;
     var done=0, errors=0;
-    for(final x in sel){ try{ await deleteFromTrash(x); done++;
-      favs.removeWhere((f)=>f==x||f.startsWith('$x/')); }catch(_){ errors++; } }
-    await _saveFavs();
+    final deleted=<String>[];
+    for(final x in sel){ try{ await deleteFromTrash(x); done++; deleted.add(x); }catch(_){ errors++; } }
+    await Favorites.removeAll(deleted);
     selected.clear();
     _msg('Eliminados $done de ${sel.length}${errors>0?' · $errors con error':''}');
     _load();
@@ -244,6 +257,7 @@ class _ES extends State<ExplorerScreen> {
         exclude: sel);
     if (dest == null || !mounted) return;
     var done = 0; var errors = 0; var wasCancelled=false;
+    final remaps=<(String,String)>[];
     final remaining = <String>{};
     await runWithProgress(context, title: move ? 'Moviendo…' : 'Copiando…',
         task: (onProgress, isCancelled) async {
@@ -255,14 +269,12 @@ class _ES extends State<ExplorerScreen> {
               ? await moveEntity(sel[i], dest, isCancelled: isCancelled)
               : await copyEntity(sel[i], dest, isCancelled: isCancelled);
           done++;
-          if(move && real!=sel[i]){
-            favs = favs.map((f)=> f==sel[i] ? real : (f.startsWith('${sel[i]}/') ? '$real${f.substring(sel[i].length)}' : f)).toSet();
-          }
+          if(move && real!=sel[i]) remaps.add((sel[i],real));
         } catch (e) { if('$e'.contains('cancelado')){ wasCancelled=true; remaining.addAll(sel.sublist(i)); return; } errors++; remaining.add(sel[i]); }
       }
       onProgress(1, 'Listo');
     });
-    await _saveFavs();
+    for(final (o,n) in remaps) await Favorites.remap(o,n);
     // Si se canceló o hubo errores, lo pendiente sigue seleccionado.
     selected.clear(); selected.addAll(remaining.where((p)=>FileSystemEntity.typeSync(p)!=FileSystemEntityType.notFound));
     _msg('${move ? 'Movidos' : 'Copiados'} $done de ${sel.length} a $dest'
@@ -284,7 +296,8 @@ class _ES extends State<ExplorerScreen> {
         FilledButton(onPressed:()=>Navigator.pop(c,true), child:const Text('Eliminar'))]));
     if(ok!=true) return;
     var done=0, errors=0, noOrigin=0;
-    for(final x in sel){ try{ final (_,saved)=await trashEntity(x); done++; if(!saved) noOrigin++; }catch(_){ errors++; } }
+    for(final x in sel){ try{ final (dst,saved)=await trashEntity(x); done++; if(!saved) noOrigin++;
+      await Favorites.remap(x, dst); }catch(_){ errors++; } }
     selected.clear();
     _msg('$done elemento(s) movidos a la Papelera'
       '${errors>0?' · $errors con error':''}'
@@ -318,6 +331,7 @@ class _ES extends State<ExplorerScreen> {
         SelAction(Icons.copy,'Copiar',()=>_copyMove(sel, move:false)),
         SelAction(Icons.content_cut,'Mover',()=>_copyMove(sel, move:true)),
         SelAction(Icons.share,'Compartir',()=>_share(sel), color:kGold),
+        SelAction(Icons.star, sel.every((p)=>Favorites.contains(p))?'Quitar de favoritos':'Favoritos', ()=>_toggleFavSel(sel), color:kGold),
         SelAction(Icons.archive,'Comprimir',() async {
           await compressToZip(context, sel,
             destDir: isLibrary?File(sel.first).parent.path:path);
@@ -360,8 +374,7 @@ class _ES extends State<ExplorerScreen> {
       }
       try{ it.isDir ? await Directory(it.path).rename(dest) : await File(it.path).rename(dest);
         if(selected.remove(it.path)) selected.add(dest);
-        favs = favs.map((f)=> f==it.path ? dest : (f.startsWith('${it.path}/') ? '$dest${f.substring(it.path.length)}' : f)).toSet();
-        await _saveFavs();
+        await Favorites.remap(it.path, dest);
       } catch(e){ _msg('No se pudo renombrar: $e'); }
       _load(); } }
   void _props(FileItem it)=>showDialog(context:context, builder:(c)=>AlertDialog(title:Text(it.name),
@@ -440,6 +453,7 @@ class _ES extends State<ExplorerScreen> {
       }
     }
     if(mounted) Navigator.pop(context); // cierra progreso
+    for(final (o,d) in moves) await Favorites.remap(o,d);
     try{ final s=await Store.load();
       s['lastOrganize']={'folder':path,'at':DateTime.now().toIso8601String(),
         'moves':moves.map((m)=>[m.$1,m.$2]).toList()};
@@ -457,6 +471,7 @@ class _ES extends State<ExplorerScreen> {
               final target=_uniquePath(orig);
               try{ await File(dest).rename(target); }
               catch(_){ await File(dest).copy(target); await File(dest).delete(); }
+              await Favorites.remap(dest, target);
               back++;
             }
           }catch(_){}
@@ -503,6 +518,7 @@ class _ES extends State<ExplorerScreen> {
         final target=_uniquePath(m[0]);
         try{ await File(m[1]).rename(target); }
         catch(_){ await File(m[1]).copy(target); await File(m[1]).delete(); }
+        await Favorites.remap(m[1], target);
         back++;
       }catch(_){ gone++; }
     }
@@ -531,7 +547,7 @@ class _ES extends State<ExplorerScreen> {
             content:Text('Se borrarán definitivamente ${items.length} elemento(s). No se puede deshacer.'),
             actions:[TextButton(onPressed:()=>Navigator.pop(c2,false), child:const Text('Cancelar')),
               FilledButton(onPressed:()=>Navigator.pop(c2,true), child:const Text('Vaciar'))]));
-          if(ok==true){ final (done,errors)=await emptyTrash(); selected.clear();
+          if(ok==true){ final (done,errors)=await emptyTrash(); await Favorites.removeAll([kTrashDir]); selected.clear();
             _msg(errors==0?'Papelera vaciada ($done elemento(s))':'Vaciados $done · $errors con error'); _load(); } }),
         if(!isLibrary && !isTrash && !isFixed) IconButton(icon:const Icon(Icons.auto_awesome_motion, color:kCyan), tooltip:'Organizar por tipo', onPressed:_organize),
         if(!isLibrary && !isTrash && !isFixed) IconButton(icon:const Icon(Icons.settings_backup_restore, color:kGold), tooltip:'Restablecer organización', onPressed:_restoreOrganize),
@@ -568,8 +584,15 @@ class _ES extends State<ExplorerScreen> {
         if(!loading) Padding(padding:const EdgeInsets.fromLTRB(14,6,14,0),
           child: Align(alignment:Alignment.centerLeft, child: Text(
             isLibrary ? '${displayed.length} archivo(s)${items.length>=800?' (límite de 800 alcanzado: puede haber más)':''}${source.isEmpty?'':' · $source'}'
+                      : isFixed ? '${displayed.length} favorito(s)'
                       : '${displayed.length} elemento(s)',
             style:const TextStyle(color:Colors.white70, fontWeight:FontWeight.w600)))),
+        if(isFixed && missingFavs.isNotEmpty) Padding(padding:const EdgeInsets.fromLTRB(14,4,14,0),
+          child: Row(children:[ const Icon(Icons.warning_amber, color:kGold, size:20), const SizedBox(width:8),
+            Expanded(child: Text('${missingFavs.length} favorito(s) ya no se encuentran (movidos o borrados fuera de la app)',
+              style:const TextStyle(color:Colors.white70, fontSize:12))),
+            TextButton(onPressed:() async { final n=await Favorites.pruneMissing();
+              _msg('Limpiados $n favorito(s) no encontrados'); _load(); }, child:const Text('Limpiar')) ])),
         Padding(padding:const EdgeInsets.symmetric(horizontal:12, vertical:4),
           child: TextField(decoration:const InputDecoration(prefixIcon:Icon(Icons.search), hintText:'Buscar en esta carpeta…',
             border:OutlineInputBorder(borderRadius:BorderRadius.all(Radius.circular(14)))),
@@ -586,7 +609,19 @@ class _ES extends State<ExplorerScreen> {
               itemCount:displayed.length, itemBuilder:(_,i)=>RepaintBoundary(child:_tile(displayed[i])))
             : ListView.builder(controller:_scroll, cacheExtent:900, addAutomaticKeepAlives:false, itemCount:displayed.length, itemBuilder:(_,i)=>RepaintBoundary(child:_row(displayed[i])))),
       ]))); }
-  Widget _emptyState()=> isTrash && filter.isEmpty && error==null
+  Widget _emptyState()=> isFixed && filter.isEmpty && error==null
+    ? Center(child: Padding(padding:const EdgeInsets.all(28), child: Column(mainAxisSize:MainAxisSize.min, children:[
+        const Icon(Icons.star_border, size:64, color:kGold), const SizedBox(height:14),
+        const Text('Aún no tienes favoritos', style:TextStyle(fontSize:18, fontWeight:FontWeight.w800)),
+        const SizedBox(height:8),
+        const Text('Toca la estrella ⭐ de cualquier archivo o carpeta (o usa ⋮ → Añadir a favoritos) y aparecerá aquí.',
+          textAlign:TextAlign.center, style:TextStyle(color:Colors.white70)),
+        const SizedBox(height:18),
+        FilledButton.icon(icon:const Icon(Icons.folder_open), label:const Text('Explorar almacenamiento'),
+          onPressed:()=>Navigator.push(context, MaterialPageRoute(
+            builder:(_)=>ExplorerScreen(title:'Almacenamiento', path:primaryRoot)))),
+      ])))
+    : isTrash && filter.isEmpty && error==null
     ? const Center(child: Padding(padding:EdgeInsets.all(28), child: Column(mainAxisSize:MainAxisSize.min, children:[
         Icon(Icons.delete_outline, size:64, color:kRed), SizedBox(height:14),
         Text('La papelera está vacía', style:TextStyle(fontSize:18, fontWeight:FontWeight.w800)),
@@ -623,7 +658,10 @@ class _ES extends State<ExplorerScreen> {
           Text(it.name, maxLines:1, overflow:TextOverflow.ellipsis, style:const TextStyle(fontWeight:FontWeight.w600)),
           Text(it.isDir?'Carpeta':'${fmtSize(it.size)} · ${it.modified.toString().split(' ').first}',
             style:const TextStyle(color:Colors.white70, fontSize:12)) ])),
-        if(favs.contains(it.path)) const Icon(Icons.star, color:kGold),
+        IconButton(icon:Icon(Favorites.contains(it.path)?Icons.star:Icons.star_border,
+            color:Favorites.contains(it.path)?kGold:Colors.white54),
+          tooltip:Favorites.contains(it.path)?'Quitar de favoritos':'Añadir a favoritos',
+          onPressed:()=>_toggleFav(it)),
         if(selected.contains(it.path)) const Icon(Icons.check_circle, color:kGreen),
         IconButton(icon:const Icon(Icons.more_vert), focusColor:kGold.withOpacity(.35),
           tooltip:'Opciones', onPressed:()=>_menu(it)) ])));
@@ -638,8 +676,12 @@ class _ES extends State<ExplorerScreen> {
         style:const TextStyle(fontSize:10, color:Colors.white60)) ]),
       if(selected.contains(it.path)) const Positioned(top:0, left:0,
         child:Icon(Icons.check_circle, color:kGreen, size:26)),
-      if(favs.contains(it.path)) const Positioned(top:0, right:28,
-        child:Icon(Icons.star, color:kGold, size:20)),
+      Positioned(top:0, right:30, child:IconButton(
+        icon:Icon(Favorites.contains(it.path)?Icons.star:Icons.star_border, size:20,
+          color:Favorites.contains(it.path)?kGold:Colors.white54),
+        padding:EdgeInsets.zero, constraints:const BoxConstraints.tightFor(width:32,height:32),
+        tooltip:Favorites.contains(it.path)?'Quitar de favoritos':'Añadir a favoritos',
+        onPressed:()=>_toggleFav(it))),
       Positioned(top:0, right:0, child:IconButton(
         icon:const Icon(Icons.more_vert, size:20), focusColor:kGold.withOpacity(.35),
         tooltip:'Opciones', onPressed:()=>_menu(it))) ]));

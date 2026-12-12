@@ -1,5 +1,6 @@
-import 'dart:io'; import 'dart:convert'; import 'dart:typed_data';
+import 'dart:io'; import 'dart:async'; import 'dart:convert'; import 'dart:typed_data';
 import 'package:flutter/services.dart';
+import 'package:flutter/foundation.dart' show ValueNotifier;
 import '../domain/models.dart';
 class Native {
   static const _c = MethodChannel('mauriexplorer/native');
@@ -47,8 +48,132 @@ Future<void> initPrimaryRoot() async {
 
 class Store {
   static File get _f => File('$primaryRoot/.MauriExplorerAr/store.json');
-  static Future<Map<String,dynamic>> load() async { try { return jsonDecode(await _f.readAsString()); } catch(_) { return {}; } }
-  static Future<void> save(Map<String,dynamic> m) async { await _f.parent.create(recursive:true); await _f.writeAsString(jsonEncode(m)); }
+  static Future<void> _chain = Future<void>.value();
+  static Future<Map<String,dynamic>> load() async {
+    try { final d=jsonDecode(await _f.readAsString());
+      return d is Map ? d.cast<String,dynamic>() : <String,dynamic>{}; }
+    catch(_) { return {}; }
+  }
+  static Future<void> _writeAtomic(Map<String,dynamic> m) async {
+    await _f.parent.create(recursive:true);
+    final tmp=File('${_f.path}.tmp');
+    await tmp.writeAsString(jsonEncode(m), flush:true);
+    await tmp.rename(_f.path);
+  }
+  /// Guardado atómico y serializado (temporal + renombrar). Antes era
+  /// writeAsString directo: dos guardados a la vez (p. ej. la caché del
+  /// índice de búsqueda y un favorito) podían truncar el archivo y
+  /// perder claves enteras, favoritos incluidos.
+  static Future<void> save(Map<String,dynamic> m) {
+    final done=Completer<void>();
+    _chain=_chain.then((_) async {
+      try{ await _writeAtomic(m); done.complete(); }
+      catch(e){ done.completeError(e); }
+    }).catchError((_) {});
+    return done.future;
+  }
+  /// Lee, modifica y guarda en una sola operación serializada: nadie
+  /// pisa los cambios de otro entre la lectura y la escritura.
+  static Future<void> update(void Function(Map<String,dynamic> store) fn) {
+    final done=Completer<void>();
+    _chain=_chain.then((_) async {
+      try{ final s=await load(); fn(s); await _writeAtomic(s); done.complete(); }
+      catch(e){ done.completeError(e); }
+    }).catchError((_) {});
+    return done.future;
+  }
+}
+
+/// Ruta normalizada para comparar favoritos: sin barras dobles ni
+/// barra final (MediaStore, listados y selectores no siempre dan la
+/// misma forma de la misma ruta).
+String normPath(String p){
+  var s=p.trim().replaceAll('\\','/');
+  while(s.contains('//')) s=s.replaceAll('//','/');
+  if(s.length>1 && s.endsWith('/')) s=s.substring(0,s.length-1);
+  return s;
+}
+
+/// Favoritos (estrella) con estado ÚNICO compartido por todas las
+/// pantallas. Causa raíz del «Favoritos no muestra nada»: antes cada
+/// ExplorerScreen guardaba su propia copia del conjunto leída al
+/// abrirse y al marcar escribía esa copia entera en el store; marcar
+/// en una carpeta borraba lo marcado en otra pantalla abierta debajo
+/// (cada carpeta es una pantalla nueva apilada), así que los
+/// favoritos se perdían unos a otros. Ahora toda operación relee el
+/// estado guardado y aplica solo su cambio.
+class Favorites {
+  static final ValueNotifier<Set<String>> notifier =
+      ValueNotifier<Set<String>>(<String>{});
+  static bool _loaded=false;
+  static Set<String> get current => notifier.value;
+  static bool contains(String p)=> notifier.value.contains(normPath(p));
+  static Set<String> _parse(Map<String,dynamic> s){
+    final out=<String>{};
+    for(final key in ['favs','favorites','favoritos']){
+      final v=s[key];
+      if(v is List){ for(final e in v){ final p=normPath('$e'); if(p.isNotEmpty) out.add(p); } }
+    }
+    return out;
+  }
+  static void _write(Map<String,dynamic> s, Set<String> set){
+    s['favs']=set.toList()..sort();
+    s.remove('favorites'); s.remove('favoritos');
+  }
+  static Future<void> ensureLoaded() async {
+    if(_loaded) return; _loaded=true;
+    await refresh();
+  }
+  static Future<void> refresh() async {
+    try{ final fresh=_parse(await Store.load());
+      final cur=notifier.value;
+      if(fresh.length!=cur.length || !fresh.containsAll(cur)) notifier.value=fresh;
+    }catch(_){}
+  }
+  /// Alterna un favorito releyendo el estado guardado. Devuelve true
+  /// si quedó marcado.
+  static Future<bool> toggle(String path) async {
+    final p=normPath(path); var added=false;
+    await Store.update((s){ final set=_parse(s);
+      added=!set.contains(p);
+      added?set.add(p):set.remove(p);
+      _write(s,set); });
+    await refresh();
+    return added;
+  }
+  static Future<void> addAll(Iterable<String> paths) async {
+    await Store.update((s){ final set=_parse(s);
+      for(final p in paths){ final n=normPath(p); if(n.isNotEmpty) set.add(n); }
+      _write(s,set); });
+    await refresh();
+  }
+  /// Quita rutas (y lo que cuelgue de ellas, p. ej. una carpeta).
+  static Future<void> removeAll(Iterable<String> paths) async {
+    final rm=paths.map(normPath).toSet();
+    await Store.update((s){ final set=_parse(s)
+      ..removeWhere((f)=> rm.any((r)=> f==r || f.startsWith('$r/')));
+      _write(s,set); });
+    await refresh();
+  }
+  /// Actualiza rutas tras renombrar/mover (incluye descendientes).
+  static Future<void> remap(String oldP, String newP) async {
+    final o=normPath(oldP), n=normPath(newP);
+    if(o==n || o.isEmpty) return;
+    await Store.update((s){ final set=_parse(s)
+      .map((f)=> f==o?n:(f.startsWith('$o/')?'$n${f.substring(o.length)}':f)).toSet();
+      _write(s,set); });
+    await refresh();
+  }
+  /// Quita favoritos cuya ruta ya no existe. Devuelve cuántos quitó.
+  static Future<int> pruneMissing() async {
+    final missing=<String>[];
+    for(final p in current){
+      if(await FileSystemEntity.type(p)==FileSystemEntityType.notFound) missing.add(p);
+    }
+    if(missing.isEmpty) return 0;
+    await removeAll(missing);
+    return missing.length;
+  }
 }
 Future<List<FileItem>> listDir(String path, {bool hidden=false, SortMode sort=SortMode.name, bool asc=true, String filter=''}) async {
   final dir = Directory(path); final out = <FileItem>[];

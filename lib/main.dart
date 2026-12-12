@@ -74,6 +74,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Future<void> _init() async {
     await initPrimaryRoot();
+    await Favorites.ensureLoaded();
     try {
       _granted = await Native.hasAllFiles();
       _vols = await Native.volumes();

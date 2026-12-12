@@ -471,6 +471,20 @@ class _SearchState extends State<SearchScreen> {
             _mi(c, Icons.drive_file_rename_outline, 'Renombrar',
                 () => _rename(e)),
           _mi(c, Icons.delete, 'Eliminar (papelera)', () => _delete(targets)),
+          _mi(
+              c,
+              Favorites.contains(e.path) ? Icons.star : Icons.star_border,
+              Favorites.contains(e.path)
+                  ? 'Quitar de favoritos'
+                  : 'Añadir a favoritos', () async {
+            try {
+              final added = await Favorites.toggle(e.path);
+              _msg(added ? 'Añadido a favoritos ⭐' : 'Quitado de favoritos');
+            } catch (_) {
+              _msg('No se pudo guardar el favorito');
+            }
+            if (mounted) setState(() {});
+          }),
           _mi(c, Icons.archive, 'Comprimir a ZIP', () async {
             final zip = await compressToZip(context, targets);
             if (zip != null) _buildIndex();
@@ -532,7 +546,8 @@ class _SearchState extends State<SearchScreen> {
         onProgress(i / targets.length, targets[i].split('/').last);
         try {
           if (move) {
-            await moveEntity(targets[i], dest);
+            final real = await moveEntity(targets[i], dest);
+            if (real != targets[i]) await Favorites.remap(targets[i], real);
           } else {
             await copyEntity(targets[i], dest);
           }
@@ -575,7 +590,8 @@ class _SearchState extends State<SearchScreen> {
     var failed = 0;
     for (final p in targets) {
       try {
-        await trashEntity(p);
+        final (dst, _) = await trashEntity(p);
+        await Favorites.remap(p, dst);
         removed.add(p);
       } catch (_) {
         failed++;
@@ -627,6 +643,7 @@ class _SearchState extends State<SearchScreen> {
         await File(e.path).rename(dest);
       }
       if (selected.remove(e.path)) selected.add(dest);
+      await Favorites.remap(e.path, dest);
       _buildIndex();
     } catch (err) {
       _msg('No se pudo renombrar: $err');
@@ -1016,6 +1033,8 @@ class _SearchState extends State<SearchScreen> {
                                   ),
                                 ]),
                           ),
+                          if (Favorites.contains(e.path))
+                            const Icon(Icons.star, color: kGold),
                           if (sel)
                             const Icon(Icons.check_circle, color: kGreen),
                           ExcludeFocus(
