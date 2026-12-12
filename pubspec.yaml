@@ -1,0 +1,19 @@
+name: mauriexplorer
+description: MauriExplorerAr - explorador de archivos móvil y Android TV. Creado por Mauricio Flores.
+publish_to: 'none'
+version: 1.0.0+1
+environment:
+  sdk: '>=3.3.0 <4.0.0'
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_riverpod: ^2.5.1
+  video_player: ^2.9.2
+  audioplayers: ^6.1.0
+  pdfx: ^2.6.0
+  share_plus: ^10.0.2
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+flutter:
+  uses-material-design: true
