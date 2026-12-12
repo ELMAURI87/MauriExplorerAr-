@@ -19,6 +19,7 @@ import 'archives.dart';
 import 'explorer.dart';
 import 'network.dart';
 import 'theme.dart';
+import 'thumb.dart';
 import 'viewers.dart';
 
 class _Idx {
@@ -874,20 +875,14 @@ class _SearchState extends State<SearchScreen> {
                           _menu(e);
                         },
                         child: Row(children: [
-                          if (imageExts.contains(e.ext) && !e.isDir)
-                            ClipRRect(
-                              borderRadius: BorderRadius.circular(10),
-                              child: Image.file(File(e.path),
-                                  width: 52,
-                                  height: 52,
-                                  fit: BoxFit.cover,
-                                  cacheWidth: 156,
-                                  errorBuilder: (_, __, ___) =>
-                                      Icon(_icon(e), color: kCyan, size: 40)),
-                            )
-                          else
-                            Icon(_icon(e),
-                                color: e.isDir ? kFolder : kCyan, size: 40),
+                          FileThumb(
+                              path: e.path,
+                              name: e.name,
+                              ext: e.ext,
+                              isDir: e.isDir,
+                              sizeBytes: e.size,
+                              modifiedMs: e.modifiedMs,
+                              size: 52),
                           const SizedBox(width: 12),
                           Expanded(
                             child: Column(

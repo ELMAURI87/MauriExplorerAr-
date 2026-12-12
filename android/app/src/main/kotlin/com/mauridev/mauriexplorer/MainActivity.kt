@@ -19,6 +19,19 @@ import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.pdf.PdfRenderer
+import android.media.MediaMetadataRetriever
+import android.media.ThumbnailUtils
+import android.os.CancellationSignal
+import android.os.ParcelFileDescriptor
+import android.util.Size
+import java.io.ByteArrayOutputStream
+import java.security.MessageDigest
+import java.util.zip.ZipFile
 class MainActivity: FlutterActivity() {
   override fun configureFlutterEngine(engine: FlutterEngine) {
     super.configureFlutterEngine(engine)
@@ -123,6 +136,16 @@ class MainActivity: FlutterActivity() {
             result.success(false)
           }
         }
+        // Miniaturas reales (v2.0.8): fotograma de vídeo, primera
+        // página de PDF, miniatura incrustada de documentos Office,
+        // carátula de audio e icono de APK. Caché JPEG en disco.
+        "thumbnail" -> {
+          val path = call.argument<String>("path") ?: ""
+          Thread {
+            val bytes = try { makeThumbnail(path) } catch (e: Exception) { null }
+            Handler(Looper.getMainLooper()).post { result.success(bytes) }
+          }.start()
+        }
         "sharedFiles" -> { val out = mutableListOf<String>()
           intent?.let { i ->
             (i.getParcelableExtra<Uri>(Intent.EXTRA_STREAM))?.let { out.add(it.toString()) }
@@ -198,5 +221,133 @@ class MainActivity: FlutterActivity() {
       }
     }
     return out
+  }
+
+  private fun thumbCacheFile(f: File): File {
+    val dir = File(cacheDir, "thumbs").apply { mkdirs() }
+    val key = f.absolutePath + "|" + f.lastModified() + "|" + f.length()
+    val hash = MessageDigest.getInstance("MD5")
+      .digest(key.toByteArray()).joinToString("") { "%02x".format(it) }
+    return File(dir, "$hash.jpg")
+  }
+
+  private fun makeThumbnail(path: String): ByteArray? {
+    val f = File(path)
+    if (!f.isFile || f.length() == 0L) return null
+    val cache = thumbCacheFile(f)
+    if (cache.isFile && cache.length() > 0) return cache.readBytes()
+    val ext = f.extension.lowercase()
+    val bmp: Bitmap? = when (ext) {
+      "mp4","mkv","avi","mov","webm","3gp","ts" -> videoThumb(f)
+      "pdf" -> pdfThumb(f)
+      "docx","xlsx","pptx","odt","ods","odp","epub" -> zipThumb(f)
+      "mp3","m4a","flac","ogg","opus","aac","wav" -> audioThumb(f)
+      "apk" -> apkThumb(f)
+      else -> null
+    } ?: return null
+    val scaled = scaleThumb(bmp, 240)
+    val out = ByteArrayOutputStream()
+    scaled.compress(Bitmap.CompressFormat.JPEG, 80, out)
+    val bytes = out.toByteArray()
+    try { cache.writeBytes(bytes) } catch (_: Exception) {}
+    return bytes
+  }
+
+  private fun scaleThumb(b: Bitmap, max: Int): Bitmap {
+    val w = b.width; val h = b.height
+    if (w <= max && h <= max) return b
+    val r = max.toFloat() / maxOf(w, h)
+    return Bitmap.createScaledBitmap(b, (w * r).toInt().coerceAtLeast(1),
+      (h * r).toInt().coerceAtLeast(1), true)
+  }
+
+  private fun videoThumb(f: File): Bitmap? {
+    if (Build.VERSION.SDK_INT >= 29) {
+      try {
+        return ThumbnailUtils.createVideoThumbnail(
+          f, Size(240, 240), CancellationSignal())
+      } catch (_: Exception) {}
+    }
+    val r = MediaMetadataRetriever()
+    return try {
+      r.setDataSource(f.absolutePath)
+      r.getFrameAtTime(1_000_000, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+        ?: r.frameAtTime
+    } catch (_: Exception) { null } finally { try { r.release() } catch (_: Exception) {} }
+  }
+
+  private fun pdfThumb(f: File): Bitmap? {
+    var fd: ParcelFileDescriptor? = null
+    var renderer: PdfRenderer? = null
+    return try {
+      fd = ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY)
+      renderer = PdfRenderer(fd)
+      if (renderer.pageCount == 0) return null
+      val page = renderer.openPage(0)
+      val w = 240
+      val h = (240f * page.height / page.width.coerceAtLeast(1)).toInt()
+        .coerceIn(1, 340)
+      val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+      Canvas(bmp).drawColor(Color.WHITE)
+      page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+      page.close()
+      bmp
+    } catch (_: Exception) { null } finally {
+      try { renderer?.close() } catch (_: Exception) {}
+      try { fd?.close() } catch (_: Exception) {}
+    }
+  }
+
+  private fun zipThumb(f: File): Bitmap? {
+    return try {
+      ZipFile(f).use { zip ->
+        val names = listOf("docProps/thumbnail.jpeg", "docProps/thumbnail.jpg",
+          "Thumbnails/thumbnail.png", "Thumbnails/thumbnail.jpeg",
+          "META-INF/thumbnail.png")
+        for (n in names) {
+          val e = zip.getEntry(n) ?: continue
+          if (e.size > 4_000_000) continue
+          val bytes = zip.getInputStream(e).readBytes()
+          BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.let { return it }
+        }
+        // EPUB: portada declarada en el OPF (aproximación: primera
+        // imagen con "cover" en el nombre).
+        val entries = zip.entries()
+        while (entries.hasMoreElements()) {
+          val e = entries.nextElement()
+          val n = e.name.lowercase()
+          if (n.contains("cover") && (n.endsWith(".jpg") || n.endsWith(".jpeg") || n.endsWith(".png"))
+              && e.size in 1..4_000_000) {
+            val bytes = zip.getInputStream(e).readBytes()
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.let { return it }
+          }
+        }
+        null
+      }
+    } catch (_: Exception) { null }
+  }
+
+  private fun audioThumb(f: File): Bitmap? {
+    val r = MediaMetadataRetriever()
+    return try {
+      r.setDataSource(f.absolutePath)
+      val art = r.embeddedPicture ?: return null
+      BitmapFactory.decodeByteArray(art, 0, art.size)
+    } catch (_: Exception) { null } finally { try { r.release() } catch (_: Exception) {} }
+  }
+
+  private fun apkThumb(f: File): Bitmap? {
+    return try {
+      val info = packageManager.getPackageArchiveInfo(f.absolutePath, 0)
+        ?: return null
+      info.applicationInfo?.sourceDir = f.absolutePath
+      info.applicationInfo?.publicSourceDir = f.absolutePath
+      val d = info.applicationInfo?.loadIcon(packageManager) ?: return null
+      val bmp = Bitmap.createBitmap(192, 192, Bitmap.Config.ARGB_8888)
+      val canvas = Canvas(bmp)
+      d.setBounds(0, 0, 192, 192)
+      d.draw(canvas)
+      bmp
+    } catch (_: Exception) { null }
   }
 }

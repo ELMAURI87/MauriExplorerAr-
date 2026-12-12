@@ -168,3 +168,14 @@ versión encima de la anterior sin desinstalar y sin perder datos.
   Almacenamiento/Descargas/SD-USB/Papelera), abriendo los últimos
   archivos reales vía MediaStore (kind 'recent'), igual que en
   BIBLIOTECA. Misma firma estable de siempre.
+
+## v2.0.8 (2026-12-12) — miniaturas reales
+- Miniaturas reales en lista/cuadrícula y búsqueda: fotograma de vídeo
+  (ThumbnailUtils/MediaMetadataRetriever, con insignia play), primera
+  página de PDF (PdfRenderer), miniatura incrustada de documentos
+  Office/ODF/EPUB (docProps/thumbnail, Thumbnails/, portada), carátula
+  de audio e icono de APK. Método nativo `thumbnail` en MainActivity.kt
+  con caché JPEG en disco (cacheDir/thumbs, clave ruta+fecha+tamaño);
+  widget FileThumb (lib/ui/thumb.dart) con caché en memoria y máximo
+  4 generaciones simultáneas. Sin miniatura: icono 3D de siempre.
+  Misma firma estable.

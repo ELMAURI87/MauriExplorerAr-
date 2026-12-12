@@ -1,4 +1,4 @@
-import 'dart:io'; import 'dart:convert';
+import 'dart:io'; import 'dart:convert'; import 'dart:typed_data';
 import 'package:flutter/services.dart';
 import '../domain/models.dart';
 class Native {
@@ -17,6 +17,10 @@ class Native {
   }
   static Future<void> requestMediaPermissions() => _c.invokeMethod('requestMediaPermissions');
   static Future<List<String>> sharedFiles() async => (await _c.invokeMethod<List>('sharedFiles'))?.cast<String>() ?? [];
+  /// Miniatura real (JPEG) de vídeo/PDF/documento/audio/APK, con caché
+  /// en disco nativa. Null si no se puede generar.
+  static Future<Uint8List?> thumbnail(String path) async =>
+      await _c.invokeMethod<Uint8List>('thumbnail', {'path': path});
 }
 class Store {
   static File get _f => File('/storage/emulated/0/.MauriExplorerAr/store.json');

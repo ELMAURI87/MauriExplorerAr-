@@ -2,7 +2,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:share_plus/share_plus.dart';
-import '../domain/models.dart'; import '../data/services.dart'; import 'theme.dart'; import 'viewers.dart'; import 'archives.dart'; import 'network.dart'; import 'search.dart';
+import '../domain/models.dart'; import '../data/services.dart'; import 'theme.dart'; import 'viewers.dart'; import 'archives.dart'; import 'network.dart'; import 'search.dart'; import 'thumb.dart';
 
 class ExplorerScreen extends StatefulWidget { final String title; final String path; final Set<String>? onlyExts;
   /// Categoría de BIBLIOTECA (images/video/audio/documents/apk/compressed/recent):
@@ -405,10 +405,8 @@ class _ES extends State<ExplorerScreen> {
         OutlinedButton.icon(icon:const Icon(Icons.lock_open), label:const Text('Conceder permiso'), onPressed:_grantAndRetry),
       ]),
     ])));
-  Widget _thumb(FileItem it)=> imageExts.contains(it.ext)
-    ? ClipRRect(borderRadius:BorderRadius.circular(10), child:Image.file(File(it.path), width:52, height:52, fit:BoxFit.cover,
-        cacheWidth:156, errorBuilder:(_,__,___)=>Icon(_icon(it), color:kCyan, size:40)))
-    : FileIcon3D(name:it.name, ext:it.ext, isDir:it.isDir, size:52);
+  Widget _thumb(FileItem it)=> FileThumb(path:it.path, name:it.name, ext:it.ext,
+      isDir:it.isDir, sizeBytes:it.size, modifiedMs:it.modified.millisecondsSinceEpoch, size:52);
   Widget _row(FileItem it)=>Padding(padding:const EdgeInsets.symmetric(horizontal:10, vertical:4),
     child: FocusCard(onTap:(){ if(selected.isNotEmpty){ setState(()=>selected.contains(it.path)?selected.remove(it.path):selected.add(it.path)); } else _open(it); },
       onLong:(){ setState(()=>selected.add(it.path)); _menu(it); },
