@@ -1,5 +1,6 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart' show compute;
 import 'package:flutter/services.dart';
 import 'package:share_plus/share_plus.dart';
 import '../domain/models.dart'; import '../data/services.dart'; import 'theme.dart'; import 'viewers.dart'; import 'archives.dart'; import 'network.dart'; import 'search.dart'; import 'thumb.dart';
@@ -34,10 +35,12 @@ class _ES extends State<ExplorerScreen> {
   Future<List<FileItem>> _loadLibrary(String kind) async {
     try {
       final rows=await Native.mediaFiles(kind, limit:800);
-      final out=<FileItem>[];
-      for(final r in rows){ final p='${r['path']??''}'; if(p.isEmpty) continue;
-        try{ final f=File(p); final st=f.statSync();
-          if(st.type==FileSystemEntityType.file) out.add(FileItem(f, st)); }catch(_){} }
+      // stat de hasta 800 archivos fuera del hilo principal (fluidez).
+      final raw=await compute(_statRows,
+          rows.map((r)=>'${r['path']??''}').toList());
+      final out=raw.map((r)=>FileItem.raw(File(r[0] as String),
+          size:r[1] as int,
+          modified:DateTime.fromMillisecondsSinceEpoch(r[2] as int))).toList();
       if(out.isNotEmpty){ source='MediaStore de Android'; return out; }
     } catch(e){ error='MediaStore: $e'; }
     final out=await _scanKnown(_extsFor(kind), _foldersFor(kind));
@@ -374,10 +377,10 @@ class _ES extends State<ExplorerScreen> {
               Text(isLibrary?'Buscando en tu biblioteca…':'Cargando carpeta…',
                 style:const TextStyle(color:Colors.white70, fontWeight:FontWeight.w600))]))
           : displayed.isEmpty ? _emptyState()
-          : grid ? GridView.builder(padding:const EdgeInsets.all(12),
+          : grid ? GridView.builder(cacheExtent:900, addAutomaticKeepAlives:false, padding:const EdgeInsets.all(12),
               gridDelegate:const SliverGridDelegateWithMaxCrossAxisExtent(maxCrossAxisExtent:150, mainAxisSpacing:10, crossAxisSpacing:10),
-              itemCount:displayed.length, itemBuilder:(_,i)=>_tile(displayed[i]))
-            : ListView.builder(itemCount:displayed.length, itemBuilder:(_,i)=>_row(displayed[i]))),
+              itemCount:displayed.length, itemBuilder:(_,i)=>RepaintBoundary(child:_tile(displayed[i])))
+            : ListView.builder(cacheExtent:900, addAutomaticKeepAlives:false, itemCount:displayed.length, itemBuilder:(_,i)=>RepaintBoundary(child:_row(displayed[i])))),
       ])); }
   Widget _emptyState()=> isTrash && filter.isEmpty && error==null
     ? const Center(child: Padding(padding:EdgeInsets.all(28), child: Column(mainAxisSize:MainAxisSize.min, children:[
@@ -421,4 +424,21 @@ class _ES extends State<ExplorerScreen> {
   Widget _tile(FileItem it)=>FocusCard(onTap:()=>_open(it), onLong:(){ setState(()=>selected.add(it.path)); _menu(it); },
     child: Column(mainAxisAlignment:MainAxisAlignment.center, children:[ _thumb(it),
       Text(it.name, maxLines:2, overflow:TextOverflow.ellipsis, textAlign:TextAlign.center, style:const TextStyle(fontSize:12)) ]));
+}
+
+
+/// Top-level para compute(): stat en isolate, devuelve datos enviables
+/// [ruta, tamaño, modificadoMs] sin bloquear el hilo principal.
+List<List<Object>> _statRows(List<String> paths) {
+  final out = <List<Object>>[];
+  for (final p in paths) {
+    if (p.isEmpty) continue;
+    try {
+      final st = File(p).statSync();
+      if (st.type == FileSystemEntityType.file) {
+        out.add([p, st.size, st.modified.millisecondsSinceEpoch]);
+      }
+    } catch (_) {}
+  }
+  return out;
 }

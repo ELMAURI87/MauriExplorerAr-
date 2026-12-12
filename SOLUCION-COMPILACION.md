@@ -179,3 +179,8 @@ versión encima de la anterior sin desinstalar y sin perder datos.
   widget FileThumb (lib/ui/thumb.dart) con caché en memoria y máximo
   4 generaciones simultáneas. Sin miniatura: icono 3D de siempre.
   Misma firma estable.
+- Fluidez (misma v2.0.8): fondo eléctrico a ~20 fps con menos
+  partículas y sin blur por partícula, listas/cuadrícula con
+  cacheExtent y RepaintBoundary por fila, caché de imágenes ampliada
+  (400 / 96 MB), stat de biblioteca en isolate (compute) y miniaturas
+  con caché memoria+disco y máximo 4 generaciones simultáneas.

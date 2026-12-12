@@ -12,7 +12,13 @@ import 'ui/browser.dart';
 
 // MauriExplorerAr · Home "explorador oscuro eléctrico"
 // By Mauricio Flores
-void main() => runApp(const ProviderScope(child: MauriApp()));
+void main() {
+  WidgetsFlutterBinding.ensureInitialized();
+  // Fluidez: caché de miniaturas amplia para no regenerar al hacer scroll.
+  PaintingBinding.instance.imageCache.maximumSize = 400;
+  PaintingBinding.instance.imageCache.maximumSizeBytes = 96 << 20;
+  runApp(const ProviderScope(child: MauriApp()));
+}
 
 class MauriApp extends StatelessWidget {
   const MauriApp({super.key});

@@ -853,6 +853,8 @@ class _SearchState extends State<SearchScreen> {
                       ? 'Indexando y buscando…'
                       : 'Sin resultados. Prueba otro texto o quita filtros.'))
               : ListView.builder(
+                  cacheExtent: 900,
+                  addAutomaticKeepAlives: false,
                   itemCount: shown.length,
                   itemBuilder: (_, i) {
                     final e = shown[i];

@@ -179,7 +179,7 @@ class _ElectricBackgroundState extends State<ElectricBackground>
             RepaintBoundary(
               child: AnimatedBuilder(
                 animation: _c,
-                builder: (_, __) => CustomPaint(painter: _BackdropPainter(_c.value)),
+                builder: (_, __) => CustomPaint(painter: _BackdropPainter((_c.value * 480).round() / 480)), // ~20 fps: fondo suave sin gastar GPU
               ),
             ),
             widget.child,
@@ -229,7 +229,7 @@ class _BackdropPainter extends CustomPainter {
       );
     }
     // Partículas / chispas a la deriva ascendente.
-    for (var i = 0; i < 70; i++) {
+    for (var i = 0; i < 40; i++) {
       final seedX = rnd.nextDouble(), seedY = rnd.nextDouble();
       final speed = .008 + rnd.nextDouble() * .02;
       final y = (seedY - t * speed * 10) % 1.0;
@@ -240,8 +240,7 @@ class _BackdropPainter extends CustomPainter {
         Offset(x * size.width, y * size.height),
         r,
         Paint()
-          ..color = (i % 5 == 0 ? Colors.white : kCyan).withOpacity(.35 * twinkle)
-          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 1.6),
+          ..color = (i % 5 == 0 ? Colors.white : kCyan).withOpacity(.35 * twinkle),
       );
     }
   }
