@@ -237,7 +237,7 @@ class MainActivity: FlutterActivity() {
     val cache = thumbCacheFile(f)
     if (cache.isFile && cache.length() > 0) return cache.readBytes()
     val ext = f.extension.lowercase()
-    val bmp: Bitmap? = when (ext) {
+    val bmp: Bitmap = when (ext) {
       "mp4","mkv","avi","mov","webm","3gp","ts" -> videoThumb(f)
       "pdf" -> pdfThumb(f)
       "docx","xlsx","pptx","odt","ods","odp","epub" -> zipThumb(f)
