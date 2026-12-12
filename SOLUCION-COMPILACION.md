@@ -113,3 +113,5 @@ versión encima de la anterior sin desinstalar y sin perder datos.
 
 ## v2.0.2 (2026-12-12) — color de carpetas
 - Carpetas en lima eléctrico `kFolder` (0xFFB6FF00), color único que ningún tipo de archivo usa (antes ámbar, parecido al naranja de comprimidos). Aplicado en FileIcon3D y en iconos de carpeta de comprimidos/red/búsqueda. Misma firma estable.
+- Papelera funcional: eliminar mueve a `.MauriExplorerAr/Papelera` guardando origen en `.meta/*.json`; restaurar a su carpeta, eliminar definitivo y vaciar con confirmación; estado vacío explicado sin botones inútiles.
+- Red > Servidor para explorar: carpetas compartidas elegidas por Mauricio, solo lectura o lectura/escritura (subir/borrar), PIN opcional con cookie, QR y dirección local, encender/apagar; rutas confinadas a las carpetas compartidas (sin `..`).

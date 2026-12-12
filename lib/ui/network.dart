@@ -212,6 +212,13 @@ class NetworkOptions extends StatelessWidget {
         () => const LocalServersScreen()
       ),
       (
+        Icons.travel_explore,
+        kFolder,
+        'Servidor para explorar',
+        'Otros dispositivos exploran las carpetas que tú permitas',
+        () => const ExploreServerScreen()
+      ),
+      (
         Icons.folder_shared,
         kCyan,
         'Cliente FTP',
@@ -339,6 +346,12 @@ class LocalNode {
   final Map<String, _Peer> peers = {};
   final List<Transfer> transfers = [];
   final List<String> sharedFiles = []; // rutas servidas en /download/<i>
+  /// Servidor explorable: carpetas que Mauricio permite ver desde otros
+  /// dispositivos, solo lectura o lectura/escritura, PIN opcional.
+  final List<String> sharedFolders = [];
+  bool exploreWrite = false;
+  String explorePin = '';
+  String get exploreUrl => '${url}explore';
   final ValueNotifier<int> tick = ValueNotifier(0);
   bool get running => _server != null;
   String? lastError;
@@ -453,6 +466,8 @@ class LocalNode {
       } else if (req.method == 'POST' &&
           (path == '/upload' || path == '/receive')) {
         await _receiveUpload(req);
+      } else if (path == '/explore' || path.startsWith('/explore/')) {
+        await _serveExplore(req);
       } else if (req.method == 'GET' && path.startsWith('/download/')) {
         await _serveDownload(req);
       } else {
@@ -465,6 +480,174 @@ class LocalNode {
         await req.response.close();
       } catch (_) {}
     }
+  }
+
+
+  bool _pinOk(HttpRequest req) {
+    if (explorePin.isEmpty) return true;
+    if (req.uri.queryParameters['pin'] == explorePin) return true;
+    return req.cookies.any((c) => c.name == 'mauripin' && c.value == explorePin);
+  }
+
+  String _esc(String t) => t.replaceAll('&', '&amp;').replaceAll('<', '&lt;')
+      .replaceAll('>', '&gt;').replaceAll('"', '&quot;');
+
+  /// Servidor explorable: lista y descarga SOLO dentro de las carpetas
+  /// compartidas; con escritura, sube y borra dentro de ellas. PIN opcional.
+  Future<void> _serveExplore(HttpRequest req) async {
+    final resp = req.response;
+    resp.headers.contentType = ContentType.html;
+    if (!_pinOk(req)) {
+      resp.statusCode = HttpStatus.unauthorized;
+      resp.write('<!DOCTYPE html><html lang="es"><head><meta charset="utf-8">'
+          '<meta name="viewport" content="width=device-width,initial-scale=1">'
+          '<title>MauriExplorerAr</title><style>body{font-family:sans-serif;'
+          'background:#04101F;color:#fff;padding:24px}button{background:#00E5FF;'
+          'border:0;padding:12px 20px;border-radius:12px;font-size:16px}'
+          'input{padding:12px;border-radius:12px;font-size:18px}</style></head>'
+          '<body><h1>MauriExplorerAr</h1><p>Este servidor pide PIN.</p>'
+          '<form method="GET" action="/explore"><input name="pin" '
+          'inputmode="numeric" placeholder="PIN"><br><br>'
+          '<button>Entrar</button></form></body></html>');
+      await resp.close();
+      return;
+    }
+    if (explorePin.isNotEmpty) {
+      resp.cookies.add(Cookie('mauripin', explorePin)..path = '/');
+    }
+    final seg = req.uri.pathSegments; // [explore, idx, sub...]
+    if (seg.length < 2) {
+      final items = sharedFolders.asMap().entries.map((e) =>
+          '<li>📁 <a href="/explore/${e.key}">${_esc(_base(e.value))}</a></li>').join();
+      resp.write('<!DOCTYPE html><html lang="es"><head><meta charset="utf-8">'
+          '<meta name="viewport" content="width=device-width,initial-scale=1">'
+          '<title>MauriExplorerAr</title><style>body{font-family:sans-serif;'
+          'background:#04101F;color:#fff;padding:24px}a{color:#19C2FF;'
+          'font-size:18px}li{margin:12px 0}</style></head><body>'
+          '<h1>Explorar ${_esc(_deviceName())}</h1>'
+          '<p>Creado por Mauricio Flores · ${exploreWrite ? 'lectura y escritura' : 'solo lectura'}</p>'
+          '${sharedFolders.isEmpty ? '<p>No hay carpetas compartidas todavía.</p>' : '<ul>$items</ul>'}'
+          '</body></html>');
+      await resp.close();
+      return;
+    }
+    final idx = int.tryParse(seg[1]) ?? -1;
+    if (idx < 0 || idx >= sharedFolders.length) {
+      resp.statusCode = HttpStatus.notFound;
+      resp.write('Carpeta no compartida');
+      await resp.close();
+      return;
+    }
+    final root = sharedFolders[idx];
+    final rel = seg.skip(2).map(Uri.decodeComponent).join('/');
+    if (rel.split('/').contains('..')) {
+      resp.statusCode = HttpStatus.forbidden;
+      resp.write('Ruta no permitida');
+      await resp.close();
+      return;
+    }
+    final target = rel.isEmpty ? root : '$root/$rel';
+    if (!target.startsWith(root)) {
+      resp.statusCode = HttpStatus.forbidden;
+      await resp.close();
+      return;
+    }
+    // Escritura: subir (POST ?upload=nombre) y borrar (POST ?delete=1)
+    if (req.method == 'POST') {
+      if (!exploreWrite) {
+        resp.statusCode = HttpStatus.forbidden;
+        resp.write('Solo lectura');
+        await resp.close();
+        return;
+      }
+      final up = req.uri.queryParameters['upload'];
+      if (up != null && up.isNotEmpty) {
+        final dest = await _uniqueDest(target, _base(up));
+        final sink = File(dest).openWrite();
+        await for (final chunk in req) { sink.add(chunk); }
+        await sink.flush();
+        await sink.close();
+        resp.write('OK');
+        await resp.close();
+        _notify();
+        return;
+      }
+      if (req.uri.queryParameters['delete'] == '1' && rel.isNotEmpty) {
+        try { await deleteEntity(target); } catch (_) {}
+        resp.write('OK');
+        await resp.close();
+        _notify();
+        return;
+      }
+      resp.statusCode = HttpStatus.badRequest;
+      await resp.close();
+      return;
+    }
+    final type = await FileSystemEntity.type(target);
+    if (type == FileSystemEntityType.file) {
+      final file = File(target);
+      resp.headers.contentType = ContentType.binary;
+      resp.headers.set('Content-Disposition',
+          'attachment; filename="${_base(target)}"');
+      resp.contentLength = await file.length();
+      await resp.addStream(file.openRead());
+      await resp.close();
+      return;
+    }
+    if (type != FileSystemEntityType.directory) {
+      resp.statusCode = HttpStatus.notFound;
+      resp.write('No encontrado');
+      await resp.close();
+      return;
+    }
+    final entries = <FileSystemEntity>[];
+    await for (final e in Directory(target).list(followLinks: false)) {
+      if (!_base(e.path).startsWith('.')) entries.add(e);
+    }
+    entries.sort((a, b) {
+      final ad = a is Directory, bd = b is Directory;
+      if (ad != bd) return ad ? -1 : 1;
+      return _base(a.path).toLowerCase().compareTo(_base(b.path).toLowerCase());
+    });
+    final buf = StringBuffer('<!DOCTYPE html><html lang="es"><head>'
+        '<meta charset="utf-8"><meta name="viewport" '
+        'content="width=device-width,initial-scale=1">'
+        '<title>${_esc(_base(target))}</title><style>'
+        'body{font-family:sans-serif;background:#04101F;color:#fff;padding:24px}'
+        'a{color:#19C2FF;font-size:18px}li{margin:12px 0}'
+        'button{background:#00E5FF;border:0;padding:10px 18px;border-radius:12px}'
+        '</style></head><body><h1>📁 ${_esc(_base(target))}</h1>');
+    if (rel.isNotEmpty) {
+      final parent = seg.sublist(0, seg.length - 1).join('/');
+      buf.write('<p><a href="/$parent">⬆ Subir</a></p>');
+    } else {
+      buf.write('<p><a href="/explore">⬆ Carpetas compartidas</a></p>');
+    }
+    buf.write('<ul>');
+    for (final e in entries) {
+      final name = _base(e.path);
+      final href = '/explore/$idx${rel.isEmpty ? '' : '/$rel'}/${Uri.encodeComponent(name)}';
+      buf.write('<li>${e is Directory ? '📁' : '📄'} '
+          '<a href="$href">${_esc(name)}</a>');
+      if (exploreWrite) {
+        buf.write(' <button onclick="if(confirm(\'¿Borrar ${_esc(name)}?\'))'
+            'fetch(\'$href?delete=1\',{method:\'POST\'}).then(()=>location.reload())">Borrar</button>');
+      }
+      buf.write('</li>');
+    }
+    buf.write('</ul>');
+    if (exploreWrite) {
+      buf.write('<h3>Subir aquí</h3><input type="file" id="f" multiple><br><br>'
+          '<button onclick="send()">Subir</button><p id="s"></p><script>'
+          'async function send(){const fs=document.getElementById(\'f\').files;'
+          'const s=document.getElementById(\'s\');'
+          'for(const file of fs){s.textContent=\'Subiendo \'+file.name;'
+          'await fetch(location.pathname+\'?upload=\'+encodeURIComponent(file.name),'
+          '{method:\'POST\',body:file});}location.reload();}</script>');
+    }
+    buf.write('</body></html>');
+    resp.write(buf.toString());
+    await resp.close();
   }
 
   String _uploadPage() {
@@ -1796,6 +1979,127 @@ class _InternetPasaState extends State<InternetPasaScreen> {
         const Text('Historial',
             style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
         const TransferHistory(),
+      ]),
+    );
+  }
+}
+
+
+/// Servidor explorable: otros dispositivos (navegador, móvil, TV) exploran
+/// SOLO las carpetas que Mauricio comparta, con PIN opcional y permiso de
+/// solo lectura o lectura/escritura. QR + dirección local, encender/apagar.
+class ExploreServerScreen extends StatefulWidget {
+  const ExploreServerScreen({super.key});
+  @override
+  State<ExploreServerScreen> createState() => _ExploreServerState();
+}
+
+class _ExploreServerState extends State<ExploreServerScreen> {
+  final node = LocalNode.instance;
+  final pinCtrl = TextEditingController();
+  @override
+  void initState() {
+    super.initState();
+    pinCtrl.text = node.explorePin;
+    node.tick.addListener(_refresh);
+  }
+  void _refresh() { if (mounted) setState(() {}); }
+  @override
+  void dispose() {
+    node.tick.removeListener(_refresh);
+    pinCtrl.dispose();
+    super.dispose();
+  }
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Servidor para explorar')),
+      body: ListView(padding: const EdgeInsets.all(16), children: [
+        const Text(
+            'Desde el navegador de otro dispositivo en tu misma WiFi se '
+            'podrán explorar solo las carpetas que compartas aquí. '
+            'Apágalo cuando no lo uses.',
+            style: TextStyle(color: Colors.white70)),
+        if (node.lastError != null) ...[
+          const SizedBox(height: 12),
+          Text(node.lastError!,
+              style: const TextStyle(color: kRed, fontWeight: FontWeight.w700)),
+        ],
+        const SizedBox(height: 16),
+        Container(
+          decoration: card3d(),
+          padding: const EdgeInsets.all(16),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Row(children: [
+              const Icon(Icons.travel_explore, color: kFolder, size: 36),
+              const SizedBox(width: 12),
+              const Expanded(child: Text('Servidor explorable',
+                  style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold))),
+              Switch(
+                value: node.running,
+                onChanged: (v) async {
+                  if (v) { await node.start(); } else { await node.stop(); }
+                  _refresh();
+                },
+              ),
+            ]),
+            if (node.running) ...[
+              Text('Dirección: ${node.exploreUrl}',
+                  style: const TextStyle(color: kCyan, fontWeight: FontWeight.w700)),
+              const SizedBox(height: 10),
+              Center(child: Container(color: Colors.white,
+                  padding: const EdgeInsets.all(10),
+                  child: QrImageView(data: node.exploreUrl, size: 190))),
+            ] else
+              const Text('Apagado', style: TextStyle(color: Colors.white70)),
+          ]),
+        ),
+        const SizedBox(height: 16),
+        const Text('Carpetas que permites ver',
+            style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+        if (node.sharedFolders.isEmpty)
+          const Padding(padding: EdgeInsets.symmetric(vertical: 8),
+              child: Text('Ninguna todavía: añade una carpeta para compartirla.',
+                  style: TextStyle(color: Colors.white70))),
+        for (final f in node.sharedFolders)
+          ListTile(
+            leading: const Icon(Icons.folder, color: kFolder),
+            title: Text(_base(f)),
+            subtitle: Text(f, style: const TextStyle(fontSize: 12)),
+            trailing: IconButton(icon: const Icon(Icons.close),
+                onPressed: () { node.sharedFolders.remove(f); node.tick.value++; }),
+          ),
+        FilledButton.icon(
+          icon: const Icon(Icons.create_new_folder),
+          label: const Text('Añadir carpeta compartida'),
+          onPressed: () async {
+            final f = await pickFolder(context, title: 'Carpeta a compartir');
+            if (f != null && !node.sharedFolders.contains(f)) {
+              node.sharedFolders.add(f);
+              node.tick.value++;
+            }
+          },
+        ),
+        const SizedBox(height: 16),
+        SwitchListTile(
+          title: const Text('Permitir escritura'),
+          subtitle: Text(node.exploreWrite
+              ? 'Pueden subir y borrar dentro de las carpetas compartidas'
+              : 'Solo lectura: pueden ver y descargar, no modificar'),
+          value: node.exploreWrite,
+          onChanged: (v) { node.exploreWrite = v; node.tick.value++; },
+        ),
+        const SizedBox(height: 8),
+        TextField(
+          controller: pinCtrl,
+          keyboardType: TextInputType.number,
+          decoration: const InputDecoration(
+            labelText: 'PIN de acceso (opcional)',
+            hintText: 'Vacío = sin PIN',
+            border: OutlineInputBorder(),
+          ),
+          onChanged: (v) => node.explorePin = v.trim(),
+        ),
       ]),
     );
   }

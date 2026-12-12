@@ -16,6 +16,7 @@ class _ES extends State<ExplorerScreen> {
   List<String> clipboard=[]; bool cut=false; Set<String> favs={};
   String? error; String source='';
   bool get isLibrary => widget.libraryKind!=null;
+  bool get isTrash => path==kTrashDir;
   @override void initState(){ super.initState(); path=widget.path;
     if(isLibrary){ sort=SortMode.date; asc=false; } _load(); }
   Future<void> _load() async { if(mounted) setState(()=>loading=true);
@@ -123,13 +124,23 @@ class _ES extends State<ExplorerScreen> {
     else Native.openWith(it.path, '*/*'); }
   Future<void> _menu(FileItem it) async {
     final sel = selected.isNotEmpty ? selected.toList() : [it.path];
+    if(isTrash){ await showModalBottomSheet(context:context, backgroundColor:kCard, builder:(c)=>SafeArea(child:Wrap(children:[
+      _mi(c, Icons.restore_from_trash, 'Restaurar', () async { for(final p in sel){ final d=await restoreFromTrash(p); _msg('Restaurado en $d'); } selected.clear(); _load(); }),
+      _mi(c, Icons.delete_forever, 'Eliminar definitivo', () async {
+        final ok=await showDialog<bool>(context:context, builder:(c2)=>AlertDialog(title:const Text('Eliminar definitivo'),
+          content:Text('Se borrarán ${sel.length} elemento(s) para siempre. No se puede deshacer.'),
+          actions:[TextButton(onPressed:()=>Navigator.pop(c2,false), child:const Text('Cancelar')),
+            FilledButton(onPressed:()=>Navigator.pop(c2,true), child:const Text('Eliminar'))]));
+        if(ok==true){ for(final p in sel) await deleteFromTrash(p); selected.clear(); _msg('Eliminado definitivo'); _load(); } }),
+      _mi(c, Icons.info, 'Propiedades', ()=>_props(it)),
+    ]))); return; }
     await showModalBottomSheet(context:context, backgroundColor:kCard, builder:(c)=>SafeArea(child:Wrap(children:[
       _mi(c, Icons.open_in_new, 'Abrir', ()=>_open(it)),
       _mi(c, Icons.apps, 'Abrir con…', ()=>Native.openWith(it.path,'*/*')),
       _mi(c, Icons.copy, 'Copiar', (){ clipboard=sel; cut=false; _msg('${sel.length} copiado(s)'); }),
       _mi(c, Icons.content_cut, 'Mover (cortar)', (){ clipboard=sel; cut=true; _msg('Pega en la carpeta destino'); }),
       _mi(c, Icons.drive_file_rename_outline, 'Renombrar', ()=>_rename(it)),
-      _mi(c, Icons.delete, 'Eliminar (papelera)', () async { for(final p in sel) await trashEntity(p); selected.clear(); _load(); }),
+      _mi(c, Icons.delete, 'Eliminar (papelera)', () async { for(final p in sel) await trashEntity(p); selected.clear(); _msg('Movido a la Papelera'); _load(); }),
       _mi(c, Icons.star, favs.contains(it.path)?'Quitar de favoritos':'Favorito', () async {
         favs.contains(it.path)?favs.remove(it.path):favs.add(it.path);
         final s=await Store.load(); s['favs']=favs.toList(); await Store.save(s); setState((){}); }),
@@ -174,6 +185,12 @@ class _ES extends State<ExplorerScreen> {
   @override Widget build(BuildContext c){
     final crumbs=path.split('/').where((e)=>e.isNotEmpty).toList();
     return Scaffold(appBar:AppBar(title:Text(widget.title), actions:[
+        if(isTrash && items.isNotEmpty) IconButton(icon:const Icon(Icons.delete_sweep), tooltip:'Vaciar papelera', onPressed:() async {
+          final ok=await showDialog<bool>(context:context, builder:(c2)=>AlertDialog(title:const Text('Vaciar papelera'),
+            content:Text('Se borrarán definitivamente ${items.length} elemento(s). No se puede deshacer.'),
+            actions:[TextButton(onPressed:()=>Navigator.pop(c2,false), child:const Text('Cancelar')),
+              FilledButton(onPressed:()=>Navigator.pop(c2,true), child:const Text('Vaciar'))]));
+          if(ok==true){ await emptyTrash(); selected.clear(); _msg('Papelera vaciada'); _load(); } }),
         IconButton(icon:const Icon(Icons.search), tooltip:'Buscar en todo', onPressed:()=>Navigator.push(context, MaterialPageRoute(builder:(_)=>SearchScreen(currentFolder:path)))),
         IconButton(icon:Icon(grid?Icons.view_list:Icons.grid_view), onPressed:()=>setState(()=>grid=!grid)),
         PopupMenuButton<String>(onSelected:(v) async { switch(v){
@@ -188,8 +205,8 @@ class _ES extends State<ExplorerScreen> {
           const PopupMenuItem(value:'type', child:Text('Ordenar por tipo')),
           const PopupMenuItem(value:'asc', child:Text('Invertir orden')),
           PopupMenuItem(value:'hidden', child:Text(hidden?'Ocultar ocultos':'Mostrar ocultos')),
-          if(!isLibrary) const PopupMenuItem(value:'folder', child:Text('Nueva carpeta')),
-          if(!isLibrary) const PopupMenuItem(value:'file', child:Text('Nuevo archivo')),
+          if(!isLibrary && !isTrash) const PopupMenuItem(value:'folder', child:Text('Nueva carpeta')),
+          if(!isLibrary && !isTrash) const PopupMenuItem(value:'file', child:Text('Nuevo archivo')),
         ])]),
       body: Column(children:[
         if(!isLibrary) SingleChildScrollView(scrollDirection:Axis.horizontal, padding:const EdgeInsets.symmetric(horizontal:8),
@@ -222,7 +239,14 @@ class _ES extends State<ExplorerScreen> {
               itemCount:displayed.length, itemBuilder:(_,i)=>_tile(displayed[i]))
             : ListView.builder(itemCount:displayed.length, itemBuilder:(_,i)=>_row(displayed[i]))),
       ])); }
-  Widget _emptyState()=>Center(child: Padding(padding:const EdgeInsets.all(28),
+  Widget _emptyState()=> isTrash && filter.isEmpty && error==null
+    ? const Center(child: Padding(padding:EdgeInsets.all(28), child: Column(mainAxisSize:MainAxisSize.min, children:[
+        Icon(Icons.delete_outline, size:64, color:kRed), SizedBox(height:14),
+        Text('La papelera está vacía', style:TextStyle(fontSize:18, fontWeight:FontWeight.w800)),
+        SizedBox(height:8),
+        Text('Lo que elimines desde el explorador vendrá aquí. Podrás restaurarlo a su carpeta o borrarlo definitivamente.',
+          textAlign:TextAlign.center, style:TextStyle(color:Colors.white70)) ])))
+    : Center(child: Padding(padding:const EdgeInsets.all(28),
     child: Column(mainAxisSize:MainAxisSize.min, children:[
       Icon(error!=null?Icons.error_outline:Icons.folder_open, size:56, color:kGold),
       const SizedBox(height:14),

@@ -56,7 +56,42 @@ Future<void> moveEntity(String src, String dstDir) async {
   catch(_) { await copyEntity(src, dstDir); await deleteEntity(src); }
 }
 Future<void> deleteEntity(String p) async { if (await FileSystemEntity.isDirectory(p)) await Directory(p).delete(recursive:true); else await File(p).delete(); }
+const kTrashDir = '/storage/emulated/0/.MauriExplorerAr/Papelera';
+Future<String> _uniquePath(String dir, String name) async {
+  var dst='$dir/$name'; var i=1;
+  final dot=name.lastIndexOf('.');
+  while(await FileSystemEntity.type(dst)!=FileSystemEntityType.notFound){
+    dst=dot>0?'$dir/${name.substring(0,dot)} ($i)${name.substring(dot)}':'$dir/$name ($i)'; i++; }
+  return dst;
+}
+/// Mueve a la Papelera guardando el origen para poder restaurar.
 Future<void> trashEntity(String p) async {
-  final trash = Directory('/storage/emulated/0/.MauriExplorerAr/Papelera'); await trash.create(recursive:true);
-  await moveEntity(p, trash.path);
+  final trash=Directory(kTrashDir); await trash.create(recursive:true);
+  final name=p.split('/').last;
+  final dst=await _uniquePath(trash.path,name);
+  try { await FileSystemEntity.isDirectory(p) ? await Directory(p).rename(dst) : await File(p).rename(dst); }
+  catch(_) { await copyEntity(p, trash.path); await deleteEntity(p); }
+  try { final meta=Directory('$kTrashDir/.meta'); await meta.create(recursive:true);
+    await File('${meta.path}/${dst.split('/').last}.json').writeAsString(jsonEncode({'origin':p,'deleted':DateTime.now().toIso8601String()})); } catch(_){}
+}
+/// Restaura un elemento de la Papelera a su carpeta de origen
+/// (o a Descargas si no consta el origen). Devuelve la ruta final.
+Future<String> restoreFromTrash(String p) async {
+  String origin='/storage/emulated/0/Download/${p.split('/').last}';
+  final meta=File('$kTrashDir/.meta/${p.split('/').last}.json');
+  try { final m=jsonDecode(await meta.readAsString()); if(m['origin'] is String) origin=m['origin']; } catch(_){}
+  final dir=File(origin).parent.path; await Directory(dir).create(recursive:true);
+  final dst=await _uniquePath(dir, origin.split('/').last);
+  try { await FileSystemEntity.isDirectory(p) ? await Directory(p).rename(dst) : await File(p).rename(dst); }
+  catch(_) { await copyEntity(p, dir); await deleteEntity(p); }
+  try { await meta.delete(); } catch(_){}
+  return dst;
+}
+Future<void> deleteFromTrash(String p) async {
+  await deleteEntity(p);
+  try { await File('$kTrashDir/.meta/${p.split('/').last}.json').delete(); } catch(_){}
+}
+Future<void> emptyTrash() async {
+  final d=Directory(kTrashDir); if(!await d.exists()) return;
+  await for(final e in d.list()){ try{ await deleteEntity(e.path); }catch(_){} }
 }
