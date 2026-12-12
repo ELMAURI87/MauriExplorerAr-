@@ -29,12 +29,17 @@ android {
         versionName = flutter.versionName
     }
 
-    buildTypes {
-        release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+    signingConfigs {
+        create("mauri") {
+            storeFile = file("mauriexplorer.jks")
+            storePassword = "mauriexplorer"
+            keyAlias = "mauriexplorer"
+            keyPassword = "mauriexplorer"
         }
+    }
+    buildTypes {
+        debug { signingConfig = signingConfigs.getByName("mauri") }
+        release { signingConfig = signingConfigs.getByName("mauri") }
     }
 }
 

@@ -3,6 +3,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.StatFs
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
@@ -20,6 +21,14 @@ class MainActivity: FlutterActivity() {
               Uri.parse("package:$packageName"))) }
             catch(e: Exception) { startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)) } }
           result.success(null) }
+        "storageInfo" -> { // Espacio real del volumen vía StatFs (anillo % de la home)
+          val path = call.argument<String>("path") ?: Environment.getExternalStorageDirectory().absolutePath
+          try { val fs = StatFs(path)
+            val total = fs.totalBytes; val available = fs.availableBytes
+            result.success(mapOf("totalBytes" to total, "availableBytes" to available,
+              "usedBytes" to (total - available), "path" to path))
+          } catch(e: Exception) { result.success(mapOf("totalBytes" to 0L,
+            "availableBytes" to 0L, "usedBytes" to 0L, "path" to path)) } }
         "volumes" -> { val v = mutableListOf("/storage/emulated/0")
           File("/storage").listFiles()?.forEach { if (it.isDirectory && it.name!="emulated" && it.name!="self") v.add(it.absolutePath) }
           result.success(v) }

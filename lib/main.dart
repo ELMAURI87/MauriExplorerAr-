@@ -1,52 +1,606 @@
+import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'data/services.dart'; import 'domain/models.dart'; import 'ui/theme.dart'; import 'ui/explorer.dart';
-void main()=>runApp(const ProviderScope(child: MauriApp()));
-class MauriApp extends StatelessWidget { const MauriApp({super.key});
-  @override Widget build(BuildContext c)=>MaterialApp(title:'MauriExplorerAr', theme:mauriTheme(),
-    debugShowCheckedModeBanner:false, home:const HomeScreen()); }
-class HomeScreen extends StatefulWidget { const HomeScreen({super.key});
-  @override State<HomeScreen> createState()=>_HS(); }
-class _HS extends State<HomeScreen> { bool granted=true; List<String> vols=['/storage/emulated/0']; List<String> shared=[];
-  @override void initState(){ super.initState(); _init(); }
-  Future<void> _init() async { granted=await Native.hasAllFiles(); vols=await Native.volumes();
-    shared=await Native.sharedFiles(); if(mounted) setState(()=>{}); }
-  @override Widget build(BuildContext c){
-    const root='/storage/emulated/0';
-    final cats=<(String,IconData,String,Set<String>?)>[
-      ('Almacenamiento interno', Icons.phone_android, root, null),
-      ('SD / USB', Icons.sd_card, vols.length>1?vols[1]:root, null),
-      ('Descargas', Icons.download, '$root/Download', null),
-      ('Imágenes', Icons.image, root, imageExts),
-      ('Vídeos', Icons.movie, root, videoExts),
-      ('Audio', Icons.music_note, root, audioExts),
-      ('Documentos', Icons.description, root, docExts),
-      ('APK', Icons.android, root, {'apk'}),
-      ('Recientes', Icons.history, '$root/Download', null),
-      ('Red', Icons.lan, root, null),
+import 'data/services.dart';
+import 'domain/models.dart';
+import 'ui/theme.dart';
+import 'ui/explorer.dart';
+import 'ui/network.dart';
+import 'ui/search.dart';
+import 'ui/browser.dart';
+
+// MauriExplorerAr · Home "explorador oscuro eléctrico"
+// By Mauricio Flores
+void main() => runApp(const ProviderScope(child: MauriApp()));
+
+class MauriApp extends StatelessWidget {
+  const MauriApp({super.key});
+  @override
+  Widget build(BuildContext context) => MaterialApp(
+        title: 'MauriExplorerAr',
+        theme: mauriTheme(),
+        debugShowCheckedModeBanner: false,
+        home: const HomeScreen(),
+      );
+}
+
+const _root = '/storage/emulated/0';
+const _trashPath = '$_root/.MauriExplorerAr/Papelera';
+const _native = MethodChannel('mauriexplorer/native');
+
+class _Category {
+  final String title;
+  final String subtitle;
+  final IconData icon;
+  final Color color;
+  final String path;
+  final Set<String>? onlyExts;
+  const _Category(this.title, this.subtitle, this.icon, this.color, this.path, [this.onlyExts]);
+}
+
+class HomeScreen extends StatefulWidget {
+  const HomeScreen({super.key});
+  @override
+  State<HomeScreen> createState() => _HomeScreenState();
+}
+
+class _HomeScreenState extends State<HomeScreen> {
+  int _tab = 0; // 0 LOCAL · 1 BIBLIOTECA · 2 RED
+  bool _granted = true;
+  List<String> _vols = [_root];
+  List<String> _shared = [];
+  int _total = 0, _available = 0; // bytes reales vía StatFs (nativo)
+
+  @override
+  void initState() {
+    super.initState();
+    _init();
+  }
+
+  Future<void> _init() async {
+    try {
+      _granted = await Native.hasAllFiles();
+      _vols = await Native.volumes();
+      _shared = await Native.sharedFiles();
+    } catch (_) {}
+    await _loadStorage();
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _loadStorage() async {
+    try {
+      final info = await _native.invokeMapMethod<String, dynamic>(
+          'storageInfo', {'path': _root});
+      _total = (info?['totalBytes'] as num?)?.toInt() ?? 0;
+      _available = (info?['availableBytes'] as num?)?.toInt() ?? 0;
+    } catch (_) {
+      _total = 0;
+      _available = 0;
+    }
+  }
+
+  int get _used => (_total - _available).clamp(0, _total);
+  double get _fraction => _total > 0 ? _used / _total : 0;
+
+  void _open(_Category cat) {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) =>
+            ExplorerScreen(title: cat.title, path: cat.path, onlyExts: cat.onlyExts),
+      ),
+    );
+  }
+
+  Future<void> _openTrash() async {
+    await Directory(_trashPath).create(recursive: true);
+    if (!mounted) return;
+    _open(const _Category(
+        'Papelera', 'Archivos eliminados', Icons.delete, kRed, _trashPath));
+  }
+
+  // ── LIMPIAR: vacía papelera + caché propia, con confirmación y tamaño real.
+  Future<int> _dirSize(Directory d) async {
+    var total = 0;
+    try {
+      await for (final e in d.list(recursive: true, followLinks: false)) {
+        if (e is File) {
+          try {
+            total += await e.length();
+          } catch (_) {}
+        }
+      }
+    } catch (_) {}
+    return total;
+  }
+
+  List<Directory> get _cleanTargets => [
+        Directory(_trashPath),
+        Directory('$_root/.MauriExplorerAr/cache'),
+        Directory('$_root/Android/data/com.mauridev.mauriexplorer/cache'),
+      ];
+
+  Future<void> _clean() async {
+    var size = 0;
+    for (final d in _cleanTargets) {
+      size += await _dirSize(d);
+    }
+    if (!mounted) return;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        icon: const OrbIcon3D(icon: Icons.cleaning_services, color: kCyan, size: 56),
+        title: const Text('Limpiar'),
+        content: Text(size > 0
+            ? 'Se vaciarán la papelera y la caché de MauriExplorerAr.\n\n'
+                'Se liberarán ${fmtSize(size)}. Esta acción no se puede deshacer.'
+            : 'La papelera y la caché ya están vacías. No hay nada que limpiar.'),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(c, false), child: const Text('Cancelar')),
+          if (size > 0)
+            FilledButton(
+                onPressed: () => Navigator.pop(c, true), child: const Text('LIMPIAR')),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    var freed = 0;
+    for (final d in _cleanTargets) {
+      freed += await _dirSize(d);
+      try {
+        await for (final e in d.list(followLinks: false)) {
+          await e.delete(recursive: true);
+        }
+      } catch (_) {}
+    }
+    await _loadStorage();
+    if (!mounted) return;
+    setState(() {});
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('Limpieza completada: ${fmtSize(freed)} liberados ⚡')),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final isTv = MediaQuery.sizeOf(context).width >= 900;
+    return Scaffold(
+      body: ElectricBackground(
+        child: SafeArea(
+          child: ListView(
+            padding: EdgeInsets.symmetric(horizontal: isTv ? 48 : 18, vertical: 16),
+            children: [
+              _header(),
+              const SizedBox(height: 18),
+              _tabs(),
+              if (!_granted) ...[
+                const SizedBox(height: 16),
+                ElectricCard(
+                  accent: kGold,
+                  onTap: () async {
+                    await Native.requestAllFiles();
+                    _init();
+                  },
+                  child: const Row(
+                    children: [
+                      OrbIcon3D(icon: Icons.lock_open, color: kGold, size: 48),
+                      SizedBox(width: 14),
+                      Expanded(
+                        child: Text(
+                          'Permitir acceso a todos los archivos para explorar el dispositivo',
+                          style: TextStyle(fontWeight: FontWeight.w700),
+                        ),
+                      ),
+                      Icon(Icons.chevron_right, color: kGold),
+                    ],
+                  ),
+                ),
+              ],
+              if (_shared.isNotEmpty) ...[
+                const SizedBox(height: 14),
+                Text('Archivos compartidos recibidos: ${_shared.length}',
+                    style: const TextStyle(color: kGreen, fontWeight: FontWeight.w600)),
+              ],
+              AnimatedSwitcher(
+                duration: const Duration(milliseconds: 280),
+                child: switch (_tab) {
+                  0 => _localTab(isTv),
+                  1 => _libraryTab(isTv),
+                  _ => _networkTab(),
+                },
+              ),
+              const SizedBox(height: 30),
+              const Center(
+                child: Text(
+                  '⚡ By Mauricio Flores ⚡',
+                  style: TextStyle(
+                    color: kCyan,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: 1.6,
+                    shadows: [Shadow(color: kCyan, blurRadius: 12)],
+                  ),
+                ),
+              ),
+              const SizedBox(height: 8),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _header() => Row(
+        children: [
+          const OrbIcon3D(icon: Icons.folder_open, color: kBlue, size: 58),
+          const SizedBox(width: 14),
+          const Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'MauriExplorerAr',
+                  style: TextStyle(
+                    fontSize: 27,
+                    fontWeight: FontWeight.w900,
+                    letterSpacing: .4,
+                    shadows: [Shadow(color: kCyan, blurRadius: 16)],
+                  ),
+                ),
+                Text(
+                  'By Mauricio Flores',
+                  style: TextStyle(color: kCyan, fontWeight: FontWeight.w700, letterSpacing: 1.2),
+                ),
+              ],
+            ),
+          ),
+          ElectricTap(
+            borderRadius: 16,
+            onTap: () => Navigator.push(context,
+                MaterialPageRoute(builder: (_) => const SearchScreen())),
+            builder: (_, focused) => Container(
+              decoration: card3d(focused: focused, radius: 16),
+              padding: const EdgeInsets.all(11),
+              child: const Icon(Icons.search, color: kCyan),
+            ),
+          ),
+          const SizedBox(width: 8),
+          ElectricTap(
+            borderRadius: 16,
+            onTap: () => Navigator.push(context,
+                MaterialPageRoute(builder: (_) => const BrowserScreen())),
+            builder: (_, focused) => Container(
+              decoration: card3d(focused: focused, radius: 16),
+              padding: const EdgeInsets.all(11),
+              child: const Icon(Icons.public, color: kCyan),
+            ),
+          ),
+          const SizedBox(width: 8),
+          ElectricTap(
+            borderRadius: 16,
+            onTap: _init,
+            builder: (_, focused) => Container(
+              decoration: card3d(focused: focused, radius: 16),
+              padding: const EdgeInsets.all(11),
+              child: const Icon(Icons.refresh, color: kCyan),
+            ),
+          ),
+        ],
+      );
+
+  Widget _tabs() {
+    const labels = ['LOCAL', 'BIBLIOTECA', 'RED'];
+    const icons = [Icons.phone_android, Icons.collections_bookmark, Icons.lan];
+    return Container(
+      decoration: card3d(radius: 18),
+      padding: const EdgeInsets.all(5),
+      child: Row(
+        children: [
+          for (var i = 0; i < labels.length; i++)
+            Expanded(
+              child: ElectricTap(
+                borderRadius: 14,
+                autofocus: i == 0,
+                onTap: () => setState(() => _tab = i),
+                builder: (_, focused) => AnimatedContainer(
+                  duration: const Duration(milliseconds: 220),
+                  padding: const EdgeInsets.symmetric(vertical: 11),
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(14),
+                    gradient: _tab == i
+                        ? const LinearGradient(colors: [kCyan, kBlue])
+                        : null,
+                    border: Border.all(
+                      color: focused ? Colors.white : Colors.transparent,
+                      width: focused ? 2 : 0,
+                    ),
+                    boxShadow: _tab == i
+                        ? [BoxShadow(color: kCyan.withOpacity(.55), blurRadius: 16)]
+                        : null,
+                  ),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Icon(icons[i],
+                          size: 18,
+                          color: _tab == i ? const Color(0xFF00131C) : Colors.white70),
+                      const SizedBox(width: 7),
+                      Text(
+                        labels[i],
+                        style: TextStyle(
+                          fontWeight: FontWeight.w900,
+                          letterSpacing: 1.4,
+                          fontSize: 13,
+                          color: _tab == i ? const Color(0xFF00131C) : Colors.white70,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  // ── LOCAL ────────────────────────────────────────────────────────────────
+  Widget _localTab(bool isTv) {
+    final big = <_Category>[
+      const _Category('Almacenamiento', 'Memoria interna', Icons.storage, kCyan, _root),
+      const _Category(
+          'Descargas', 'Carpeta Download', Icons.download, kBlue, '$_root/Download'),
+      const _Category(
+          'Aplicaciones', 'Archivos APK', Icons.android, Color(0xFF3DDC84), _root, {'apk'}),
+      // Papelera se abre con _openTrash (crea la carpeta si no existe).
+      const _Category('Papelera', 'Archivos eliminados', Icons.delete, kRed, _trashPath),
+      _Category('SD / USB', _vols.length > 1 ? 'Unidad externa' : 'Sin unidad externa',
+          Icons.sd_card, kTeal, _vols.length > 1 ? _vols[1] : _root),
+      const _Category('Documentos', 'PDF, texto y oficina', Icons.description, kBlue, _root,
+          docExts),
+      const _Category('Comprimidos', 'ZIP, RAR, 7z…', Icons.inventory_2, kOrange, _root,
+          archiveExts),
+      const _Category(
+          'Recientes', 'Últimos descargados', Icons.history, kViolet, '$_root/Download'),
     ];
-    return Scaffold(appBar:AppBar(title:const Text('MauriExplorerAr')),
-      body: ListView(padding:const EdgeInsets.all(16), children:[
-        Container(decoration:card3d(), padding:const EdgeInsets.all(18), child:const Column(children:[
-          Icon(Icons.folder_open, size:64, color:kCyan),
-          Text('MauriExplorerAr', style:TextStyle(fontSize:26, fontWeight:FontWeight.bold)),
-          Text('Creado por Mauricio Flores', style:TextStyle(color:kGold, fontWeight:FontWeight.w600)),
-        ])),
-        if(!granted) Padding(padding:const EdgeInsets.only(top:14), child: FilledButton.icon(
-          icon:const Icon(Icons.lock_open), label:const Text('Permitir acceso a todos los archivos'),
-          onPressed:() async { await Native.requestAllFiles(); _init(); })),
-        if(shared.isNotEmpty) Padding(padding:const EdgeInsets.only(top:14),
-          child: Text('Archivos compartidos recibidos: ${shared.length}', style:const TextStyle(color:kGreen))),
-        const SizedBox(height:16),
-        GridView.builder(shrinkWrap:true, physics:const NeverScrollableScrollPhysics(),
-          gridDelegate:const SliverGridDelegateWithMaxCrossAxisExtent(maxCrossAxisExtent:190, mainAxisSpacing:12, crossAxisSpacing:12, childAspectRatio:1.25),
-          itemCount:cats.length, itemBuilder:(_,i){ final cat=cats[i];
-            return FocusCard(onTap:(){
-              if(cat.$1=='Red'){ ScaffoldMessenger.of(c).showSnackBar(const SnackBar(
-                content:Text('Red y PasaArchivos: fase 4'))); return; }
-              Navigator.push(c, MaterialPageRoute(builder:(_)=>ExplorerScreen(
-                title:cat.$1, path:cat.$3, onlyExts:cat.$4))); },
-              child: Column(mainAxisAlignment:MainAxisAlignment.center, children:[
-                Icon(cat.$2, size:44, color:kCyan), const SizedBox(height:8),
-                Text(cat.$1, textAlign:TextAlign.center, style:const TextStyle(fontWeight:FontWeight.w600)) ])); }),
-      ])); } }
+    return Column(
+      key: const ValueKey('local'),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const SizedBox(height: 18),
+        _storageCard(),
+        const SectionTitle('Acceso rápido'),
+        Row(
+          children: [
+            Expanded(
+                child: _quick(const _Category(
+                    'Imágenes', '', Icons.image, kViolet, _root, imageExts))),
+            const SizedBox(width: 12),
+            Expanded(
+                child: _quick(const _Category(
+                    'Audio', '', Icons.music_note, kGreen, _root, audioExts))),
+            const SizedBox(width: 12),
+            Expanded(
+                child: _quick(const _Category(
+                    'Vídeos', '', Icons.play_circle_fill, kPink, _root, videoExts))),
+          ],
+        ),
+        const SectionTitle('Explorar'),
+        _grid(big, isTv, onTap: (cat) => cat.title == 'Papelera' ? _openTrash() : _open(cat)),
+      ],
+    );
+  }
+
+  Widget _storageCard() => ElectricCard(
+        padding: const EdgeInsets.all(20),
+        onTap: () => _open(const _Category(
+            'Almacenamiento', 'Memoria interna', Icons.storage, kCyan, _root)),
+        child: Row(
+          children: [
+            StorageRing(fraction: _fraction, size: 128),
+            const SizedBox(width: 20),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text('Almacenamiento interno',
+                      style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
+                  const SizedBox(height: 8),
+                  Text(
+                    _total > 0
+                        ? '${fmtSize(_used)} usados de ${fmtSize(_total)}'
+                        : 'Calculando espacio…',
+                    style: const TextStyle(color: Colors.white70),
+                  ),
+                  Text(
+                    _total > 0 ? '${fmtSize(_available)} libres' : '',
+                    style: const TextStyle(color: kGreen, fontWeight: FontWeight.w700),
+                  ),
+                  const SizedBox(height: 14),
+                  // Botón LIMPIAR (descarga eléctrica propia; no abre la carpeta).
+                  ElectricTap(
+                    borderRadius: 14,
+                    sparkColor: kGreen,
+                    onTap: _clean,
+                    builder: (_, focused) => Container(
+                      padding:
+                          const EdgeInsets.symmetric(horizontal: 22, vertical: 12),
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(14),
+                        gradient: const LinearGradient(colors: [kCyan, kBlue]),
+                        border: Border.all(
+                          color: focused ? Colors.white : Colors.transparent,
+                          width: focused ? 2.4 : 0,
+                        ),
+                        boxShadow: [
+                          BoxShadow(color: kCyan.withOpacity(.6), blurRadius: 18)
+                        ],
+                      ),
+                      child: const Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(Icons.cleaning_services,
+                              color: Color(0xFF00131C), size: 19),
+                          SizedBox(width: 8),
+                          Text(
+                            'LIMPIAR',
+                            style: TextStyle(
+                              color: Color(0xFF00131C),
+                              fontWeight: FontWeight.w900,
+                              letterSpacing: 1.6,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      );
+
+  Widget _quick(_Category cat) => ElectricCard(
+        accent: cat.color,
+        padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 8),
+        onTap: () => _open(cat),
+        child: Column(
+          children: [
+            OrbIcon3D(icon: cat.icon, color: cat.color, size: 54),
+            const SizedBox(height: 10),
+            Text(cat.title,
+                style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 15)),
+          ],
+        ),
+      );
+
+  // ── BIBLIOTECA ───────────────────────────────────────────────────────────
+  Widget _libraryTab(bool isTv) {
+    final cats = <_Category>[
+      const _Category('Imágenes', 'Fotos y capturas', Icons.image, kViolet, _root, imageExts),
+      const _Category(
+          'Vídeos', 'Películas y clips', Icons.play_circle_fill, kPink, _root, videoExts),
+      const _Category('Audio', 'Música y notas de voz', Icons.music_note, kGreen, _root,
+          audioExts),
+      const _Category(
+          'Documentos', 'PDF, texto y oficina', Icons.description, kBlue, _root, docExts),
+      const _Category(
+          'Aplicaciones', 'Archivos APK', Icons.android, Color(0xFF3DDC84), _root, {'apk'}),
+      const _Category(
+          'Comprimidos', 'ZIP, RAR, 7z…', Icons.inventory_2, kOrange, _root, archiveExts),
+      const _Category(
+          'Recientes', 'Últimos descargados', Icons.history, kViolet, '$_root/Download'),
+      const _Category(
+          'Descargas', 'Carpeta Download', Icons.download, kBlue, '$_root/Download'),
+    ];
+    return Column(
+      key: const ValueKey('biblioteca'),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const SectionTitle('Biblioteca multimedia'),
+        _grid(cats, isTv, onTap: _open),
+      ],
+    );
+  }
+
+  // ── RED ──────────────────────────────────────────────────────────────────
+  Widget _networkTab() => Column(
+        key: const ValueKey('red'),
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const SectionTitle('Red'),
+          ElectricCard(
+            accent: kTeal,
+            padding: const EdgeInsets.all(22),
+            onTap: () => Navigator.push(context,
+                MaterialPageRoute(builder: (_) => const NetworkScreen())),
+            child: const Column(
+              children: [
+                OrbIcon3D(icon: Icons.lan, color: kTeal, size: 76),
+                SizedBox(height: 16),
+                Text('PasaArchivos y red local',
+                    style: TextStyle(fontSize: 19, fontWeight: FontWeight.w800)),
+                SizedBox(height: 8),
+                Text(
+                  'Enviar y recibir archivos entre tus dispositivos '
+                  'directamente desde MauriExplorerAr: red local, internet, servidores y clientes.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: Colors.white70, height: 1.4),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 14),
+          ElectricCard(
+            accent: kBlue,
+            onTap: () => _open(const _Category(
+                'Descargas', 'Carpeta Download', Icons.download, kBlue, '$_root/Download')),
+            child: const Row(
+              children: [
+                OrbIcon3D(icon: Icons.download, color: kBlue, size: 48),
+                SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('Recibidos',
+                          style: TextStyle(fontWeight: FontWeight.w800, fontSize: 16)),
+                      Text('Archivos que llegan a Descargas',
+                          style: TextStyle(color: Colors.white70, fontSize: 13)),
+                    ],
+                  ),
+                ),
+                Icon(Icons.chevron_right, color: kCyan),
+              ],
+            ),
+          ),
+        ],
+      );
+
+  Widget _grid(List<_Category> cats, bool isTv,
+          {required void Function(_Category) onTap}) =>
+      GridView.builder(
+        shrinkWrap: true,
+        physics: const NeverScrollableScrollPhysics(),
+        gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+          crossAxisCount: isTv ? 4 : 2,
+          mainAxisSpacing: 14,
+          crossAxisSpacing: 14,
+          childAspectRatio: isTv ? 1.35 : 1.12,
+        ),
+        itemCount: cats.length,
+        itemBuilder: (_, i) {
+          final cat = cats[i];
+          return ElectricCard(
+            accent: cat.color,
+            padding: const EdgeInsets.all(16),
+            onTap: () => onTap(cat),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                OrbIcon3D(icon: cat.icon, color: cat.color, size: isTv ? 72 : 62),
+                const SizedBox(height: 12),
+                Text(
+                  cat.title,
+                  textAlign: TextAlign.center,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                      fontWeight: FontWeight.w800, fontSize: isTv ? 18 : 16),
+                ),
+                const SizedBox(height: 3),
+                Text(
+                  cat.subtitle,
+                  textAlign: TextAlign.center,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(color: Colors.white60, fontSize: 12.5),
+                ),
+              ],
+            ),
+          );
+        },
+      );
+}

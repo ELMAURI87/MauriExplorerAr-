@@ -2,7 +2,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:share_plus/share_plus.dart';
-import '../domain/models.dart'; import '../data/services.dart'; import 'theme.dart'; import 'viewers.dart';
+import '../domain/models.dart'; import '../data/services.dart'; import 'theme.dart'; import 'viewers.dart'; import 'archives.dart'; import 'network.dart'; import 'search.dart';
 
 class ExplorerScreen extends StatefulWidget { final String title; final String path; final Set<String>? onlyExts;
   const ExplorerScreen({super.key, required this.title, required this.path, this.onlyExts});
@@ -34,6 +34,7 @@ class _ES extends State<ExplorerScreen> {
     else if(videoExts.contains(it.ext)) v=VideoViewer(item:it);
     else if(audioExts.contains(it.ext)) v=AudioViewer(items:same.where((e)=>audioExts.contains(e.ext)).toList(),
         index:same.where((e)=>audioExts.contains(e.ext)).toList().indexWhere((e)=>e.path==it.path));
+    else if(archiveExts.contains(it.ext)) v=ArchiveScreen(path:it.path);
     else if(it.ext=='pdf') v=PdfViewer(item:it);
     else if(it.ext=='apk') v=ApkViewer(item:it);
     else if({'txt','md','json','xml','csv','log','dart','kt','java','py','js','html','css'}.contains(it.ext)) v=TextViewer(item:it);
@@ -52,6 +53,8 @@ class _ES extends State<ExplorerScreen> {
         favs.contains(it.path)?favs.remove(it.path):favs.add(it.path);
         final s=await Store.load(); s['favs']=favs.toList(); await Store.save(s); setState((){}); }),
       _mi(c, Icons.share, 'Compartir', ()=>_share(sel)),
+      _mi(c, Icons.archive, 'Comprimir a ZIP', () async { await compressToZip(context, sel, destDir: path); _load(); }),
+      if(archiveExts.contains(it.ext)) _mi(c, Icons.unarchive, 'Extraer…', ()=>Navigator.push(context, MaterialPageRoute(builder:(_)=>ArchiveScreen(path:it.path)))),
       _mi(c, Icons.folder_open, 'Ir a su carpeta', ()=>Navigator.push(context, MaterialPageRoute(
         builder:(_)=>ExplorerScreen(title:'Carpeta', path:File(it.path).parent.path)))),
       _mi(c, Icons.info, 'Propiedades', ()=>_props(it)),
@@ -89,6 +92,7 @@ class _ES extends State<ExplorerScreen> {
   @override Widget build(BuildContext c){
     final crumbs=path.split('/').where((e)=>e.isNotEmpty).toList();
     return Scaffold(appBar:AppBar(title:Text(widget.title), actions:[
+        IconButton(icon:const Icon(Icons.search), tooltip:'Buscar en todo', onPressed:()=>Navigator.push(context, MaterialPageRoute(builder:(_)=>SearchScreen(currentFolder:path)))),
         IconButton(icon:Icon(grid?Icons.view_list:Icons.grid_view), onPressed:()=>setState(()=>grid=!grid)),
         PopupMenuButton<String>(onSelected:(v) async { switch(v){
           case 'hidden': hidden=!hidden; break; case 'asc': asc=!asc; break;
@@ -130,7 +134,7 @@ class _ES extends State<ExplorerScreen> {
   Widget _thumb(FileItem it)=> imageExts.contains(it.ext)
     ? ClipRRect(borderRadius:BorderRadius.circular(10), child:Image.file(File(it.path), width:52, height:52, fit:BoxFit.cover,
         cacheWidth:156, errorBuilder:(_,__,___)=>Icon(_icon(it), color:kCyan, size:40)))
-    : Icon(_icon(it), color:it.isDir?kGold:kCyan, size:40);
+    : FileIcon3D(name:it.name, ext:it.ext, isDir:it.isDir, size:52);
   Widget _row(FileItem it)=>Padding(padding:const EdgeInsets.symmetric(horizontal:10, vertical:4),
     child: FocusCard(onTap:(){ if(selected.isNotEmpty){ setState(()=>selected.contains(it.path)?selected.remove(it.path):selected.add(it.path)); } else _open(it); },
       onLong:(){ setState(()=>selected.add(it.path)); _menu(it); },

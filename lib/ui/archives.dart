@@ -1,0 +1,935 @@
+// MauriExplorerAr — Fase 2: archivos comprimidos.
+// Explorar ZIP/TAR/GZ/BZ2/XZ por dentro como si fuera una carpeta,
+// extraer (aquí / carpeta nueva / ruta elegida) con progreso y
+// cancelación, contraseña en ZIP cifrado y comprimir selección a ZIP.
+// RAR y 7z: el paquete `archive` no los soporta; se avisa con claridad
+// y se ofrece abrir con otra app. Creado por Mauricio Flores.
+import 'dart:async';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:archive/archive.dart';
+import 'package:flutter/material.dart';
+
+import '../data/services.dart';
+import '../domain/models.dart';
+import 'theme.dart';
+import 'viewers.dart';
+
+const String kStorageRoot = '/storage/emulated/0';
+const String kAppDataDir = '/storage/emulated/0/.MauriExplorerAr';
+const String kDownloadsDir = '/storage/emulated/0/Download/MauriExplorerAr';
+
+/// ¿Es un formato que esta pantalla sabe abrir por dentro?
+bool isBrowsableArchive(String path) {
+  final n = path.toLowerCase();
+  return n.endsWith('.zip') ||
+      n.endsWith('.jar') ||
+      n.endsWith('.tar') ||
+      n.endsWith('.tar.gz') ||
+      n.endsWith('.tgz') ||
+      n.endsWith('.tar.bz2') ||
+      n.endsWith('.tbz2') ||
+      n.endsWith('.tar.xz') ||
+      n.endsWith('.txz') ||
+      n.endsWith('.gz') ||
+      n.endsWith('.bz2') ||
+      n.endsWith('.xz');
+}
+
+bool isUnsupportedArchive(String path) {
+  final n = path.toLowerCase();
+  return n.endsWith('.rar') || n.endsWith('.7z');
+}
+
+String _base(String p) =>
+    p.split('/').where((e) => e.isNotEmpty).lastOrNull ?? p;
+
+String _stem(String name) {
+  final n = name.toLowerCase();
+  for (final suf in ['.tar.gz', '.tar.bz2', '.tar.xz']) {
+    if (n.endsWith(suf)) return name.substring(0, name.length - suf.length);
+  }
+  final dot = name.lastIndexOf('.');
+  return dot > 0 ? name.substring(0, dot) : name;
+}
+
+/// Entrada ya normalizada de un comprimido (ruta con '/').
+class _Entry {
+  final String path; // ruta interna completa, sin '/' inicial
+  final bool isFile;
+  final int size;
+  final ArchiveFile? file; // null en carpetas implícitas
+  const _Entry(this.path, this.isFile, this.size, this.file);
+  String get name => path.split('/').last;
+}
+
+/// Decodifica el comprimido. Lanza si está cifrado con contraseña
+/// incorrecta/ausente o si el formato no se reconoce.
+List<_Entry> _decode(String path, List<int> bytes, String? password) {
+  final n = path.toLowerCase();
+  Archive archive;
+  if (n.endsWith('.zip') || n.endsWith('.jar')) {
+    archive = ZipDecoder().decodeBytes(bytes, password: password);
+  } else if (n.endsWith('.tar.gz') || n.endsWith('.tgz')) {
+    archive = TarDecoder().decodeBytes(GZipDecoder().decodeBytes(bytes));
+  } else if (n.endsWith('.tar.bz2') || n.endsWith('.tbz2')) {
+    archive = TarDecoder().decodeBytes(BZip2Decoder().decodeBytes(bytes));
+  } else if (n.endsWith('.tar.xz') || n.endsWith('.txz')) {
+    archive = TarDecoder().decodeBytes(XZDecoder().decodeBytes(bytes));
+  } else if (n.endsWith('.tar')) {
+    archive = TarDecoder().decodeBytes(bytes);
+  } else if (n.endsWith('.gz') || n.endsWith('.bz2') || n.endsWith('.xz')) {
+    // Un solo archivo comprimido: se presenta como carpeta con 1 archivo.
+    final data = n.endsWith('.gz')
+        ? GZipDecoder().decodeBytes(bytes)
+        : n.endsWith('.bz2')
+            ? BZip2Decoder().decodeBytes(bytes)
+            : XZDecoder().decodeBytes(bytes);
+    final inner = _stem(_base(path));
+    final f = ArchiveFile(inner, data.length, data);
+    return [_Entry(inner, true, data.length, f)];
+  } else {
+    throw const FormatException('Formato no soportado');
+  }
+  final out = <_Entry>[];
+  final seenDirs = <String>{};
+  for (final f in archive.files) {
+    var name = f.name.replaceAll('\\', '/');
+    while (name.startsWith('/')) {
+      name = name.substring(1);
+    }
+    if (name.isEmpty || name == './') continue;
+    final isDir = !f.isFile || name.endsWith('/');
+    final clean =
+        name.endsWith('/') ? name.substring(0, name.length - 1) : name;
+    // Carpetas implícitas de la ruta.
+    final parts = clean.split('/');
+    for (var i = 1; i < parts.length; i++) {
+      final dir = parts.take(i).join('/');
+      if (seenDirs.add(dir)) out.add(_Entry(dir, false, 0, null));
+    }
+    if (isDir) {
+      if (seenDirs.add(clean)) out.add(_Entry(clean, false, 0, null));
+    } else {
+      out.add(_Entry(clean, true, f.size, f));
+    }
+  }
+  out.sort((a, b) => a.path.toLowerCase().compareTo(b.path.toLowerCase()));
+  return out;
+}
+
+/// Ruta destino segura dentro de [destDir] (anti zip-slip).
+String? _safeJoin(String destDir, String innerPath) {
+  final parts = <String>[];
+  for (final p in innerPath.split('/')) {
+    if (p.isEmpty || p == '.') continue;
+    if (p == '..') {
+      if (parts.isEmpty) return null;
+      parts.removeLast();
+    } else {
+      parts.add(p);
+    }
+  }
+  if (parts.isEmpty) return null;
+  return '$destDir/${parts.join('/')}';
+}
+
+Future<String> _uniquePath(String path) async {
+  if (await FileSystemEntity.type(path) == FileSystemEntityType.notFound) {
+    return path;
+  }
+  final dir = File(path).parent.path;
+  final name = _base(path);
+  final dot = name.lastIndexOf('.');
+  final stem = dot > 0 ? name.substring(0, dot) : name;
+  final ext = dot > 0 ? name.substring(dot) : '';
+  var i = 1;
+  while (true) {
+    final candidate = '$dir/$stem ($i)$ext';
+    if (await FileSystemEntity.type(candidate) ==
+        FileSystemEntityType.notFound) {
+      return candidate;
+    }
+    i++;
+  }
+}
+
+/// Diálogo de progreso con cancelación, reutilizable en esta fase.
+/// [task] recibe un callback de progreso (0..1, texto) y una función
+/// para saber si el usuario canceló. Devuelve true si terminó bien.
+Future<bool> runWithProgress(
+  BuildContext context, {
+  required String title,
+  required Future<void> Function(
+          void Function(double fraction, String label) onProgress,
+          bool Function() isCancelled)
+      task,
+}) async {
+  var cancelled = false;
+  var fraction = 0.0;
+  var label = 'Preparando…';
+  StateSetter? setDialogState;
+  var finished = false;
+  var ok = false;
+
+  unawaited(() async {
+    try {
+      await task((f, l) {
+        fraction = f.clamp(0, 1);
+        label = l;
+        setDialogState?.call(() {});
+      }, () => cancelled);
+      ok = !cancelled;
+    } catch (e) {
+      label = 'Error: $e';
+      setDialogState?.call(() {});
+      await Future<void>.delayed(const Duration(seconds: 2));
+    }
+    finished = true;
+    if (context.mounted) Navigator.of(context, rootNavigator: true).pop();
+  }());
+
+  await showDialog<void>(
+    context: context,
+    barrierDismissible: false,
+    builder: (c) => StatefulBuilder(
+      builder: (c, setState) {
+        setDialogState = setState;
+        return AlertDialog(
+          title: Text(title),
+          content: Column(mainAxisSize: MainAxisSize.min, children: [
+            LinearProgressIndicator(
+                value: fraction > 0 ? fraction : null, color: kCyan),
+            const SizedBox(height: 12),
+            Text('$label\n${(fraction * 100).toStringAsFixed(0)} %',
+                style: const TextStyle(color: Colors.white70)),
+          ]),
+          actions: [
+            TextButton(
+              onPressed: finished
+                  ? null
+                  : () {
+                      cancelled = true;
+                      label = 'Cancelando…';
+                      setState(() {});
+                    },
+              child: const Text('Cancelar'),
+            ),
+          ],
+        );
+      },
+    ),
+  );
+  return ok;
+}
+
+/// Selector de carpeta sencillo (navegable, apto para mando TV).
+/// Devuelve la ruta elegida o null si se cancela.
+Future<String?> pickFolder(BuildContext context,
+    {String initial = kStorageRoot, String title = 'Elegir carpeta'}) {
+  return Navigator.push<String>(
+    context,
+    MaterialPageRoute(
+        builder: (_) => _FolderPickerScreen(initial: initial, title: title)),
+  );
+}
+
+class _FolderPickerScreen extends StatefulWidget {
+  final String initial;
+  final String title;
+  const _FolderPickerScreen({required this.initial, required this.title});
+  @override
+  State<_FolderPickerScreen> createState() => _FolderPickerState();
+}
+
+class _FolderPickerState extends State<_FolderPickerScreen> {
+  late String path;
+  List<FileItem> dirs = [];
+  bool loading = true;
+
+  @override
+  void initState() {
+    super.initState();
+    path = widget.initial;
+    _load();
+  }
+
+  Future<void> _load() async {
+    setState(() => loading = true);
+    try {
+      final all = await listDir(path);
+      dirs = all.where((e) => e.isDir).toList();
+    } catch (_) {
+      dirs = [];
+    }
+    if (mounted) setState(() => loading = false);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: Text(widget.title)),
+      body: Column(children: [
+        Padding(
+          padding: const EdgeInsets.all(12),
+          child: Row(children: [
+            Expanded(
+                child: Text(path,
+                    style: const TextStyle(color: kCyan),
+                    overflow: TextOverflow.ellipsis)),
+            if (path != kStorageRoot)
+              IconButton(
+                icon: const Icon(Icons.arrow_upward),
+                tooltip: 'Subir',
+                onPressed: () {
+                  path = File(path).parent.path;
+                  _load();
+                },
+              ),
+            FilledButton.icon(
+              icon: const Icon(Icons.check),
+              label: const Text('Usar esta carpeta'),
+              onPressed: () => Navigator.pop(context, path),
+            ),
+          ]),
+        ),
+        Expanded(
+          child: loading
+              ? const Center(child: CircularProgressIndicator())
+              : dirs.isEmpty
+                  ? const Center(child: Text('Sin subcarpetas'))
+                  : ListView.builder(
+                      itemCount: dirs.length,
+                      itemBuilder: (_, i) => Padding(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 10, vertical: 4),
+                        child: FocusCard(
+                          onTap: () {
+                            path = dirs[i].path;
+                            _load();
+                          },
+                          child: Row(children: [
+                            const Icon(Icons.folder, color: kGold, size: 36),
+                            const SizedBox(width: 12),
+                            Expanded(child: Text(dirs[i].name)),
+                            const Icon(Icons.chevron_right,
+                                color: Colors.white54),
+                          ]),
+                        ),
+                      ),
+                    ),
+        ),
+      ]),
+    );
+  }
+}
+
+/// Comprime [paths] (archivos y/o carpetas) en un ZIP dentro de
+/// [destDir] (por defecto, la carpeta del primer elemento), pidiendo
+/// el nombre. Con progreso y cancelación. Devuelve el ZIP creado.
+Future<File?> compressToZip(BuildContext context, List<String> paths,
+    {String? destDir}) async {
+  if (paths.isEmpty) return null;
+  final dir = destDir ?? File(paths.first).parent.path;
+  final suggested = paths.length == 1
+      ? '${_stem(_base(paths.first))}.zip'
+      : 'MauriExplorerAr-${DateTime.now().millisecondsSinceEpoch}.zip';
+  final ctrl = TextEditingController(text: suggested);
+  final ok = await showDialog<bool>(
+    context: context,
+    builder: (c) => AlertDialog(
+      title: const Text('Comprimir a ZIP'),
+      content: Column(mainAxisSize: MainAxisSize.min, children: [
+        TextField(
+            controller: ctrl,
+            autofocus: true,
+            decoration: const InputDecoration(labelText: 'Nombre del ZIP')),
+        const SizedBox(height: 8),
+        Text('Se guardará en:\n$dir',
+            style: const TextStyle(color: Colors.white70, fontSize: 12)),
+      ]),
+      actions: [
+        TextButton(
+            onPressed: () => Navigator.pop(c, false),
+            child: const Text('Cancelar')),
+        FilledButton(
+            onPressed: () => Navigator.pop(c, true),
+            child: const Text('Comprimir')),
+      ],
+    ),
+  );
+  if (ok != true || !context.mounted) return null;
+  var name = ctrl.text.trim();
+  if (name.isEmpty) name = suggested;
+  if (!name.toLowerCase().endsWith('.zip')) name = '$name.zip';
+  final outPath = await _uniquePath('$dir/$name');
+
+  // Recoger archivos (con su ruta dentro del ZIP).
+  final toAdd = <(String diskPath, String zipPath)>[];
+  for (final p in paths) {
+    if (await FileSystemEntity.isDirectory(p)) {
+      final rootName = _base(p);
+      await for (final e
+          in Directory(p).list(recursive: true, followLinks: false)) {
+        if (e is File) {
+          toAdd.add((e.path, '$rootName${e.path.substring(p.length)}'));
+        }
+      }
+    } else if (await File(p).exists()) {
+      toAdd.add((p, _base(p)));
+    }
+  }
+  if (toAdd.isEmpty) {
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('No hay archivos para comprimir')));
+    }
+    return null;
+  }
+
+  File? result;
+  final done = await runWithProgress(context, title: 'Comprimiendo…',
+      task: (onProgress, isCancelled) async {
+    final archive = Archive();
+    var totalBytes = 0;
+    for (final (disk, _) in toAdd) {
+      totalBytes += await File(disk).length();
+    }
+    var doneBytes = 0;
+    for (final (disk, zipPath) in toAdd) {
+      if (isCancelled()) return;
+      onProgress(totalBytes == 0 ? 0 : doneBytes / totalBytes,
+          'Añadiendo ${_base(disk)}');
+      final bytes = await File(disk).readAsBytes();
+      archive.addFile(ArchiveFile(zipPath, bytes.length, bytes));
+      doneBytes += bytes.length;
+      // Ceder el hilo para que el diálogo se repinte y responda.
+      await Future<void>.delayed(Duration.zero);
+    }
+    if (isCancelled()) return;
+    onProgress(0.95, 'Escribiendo $name…');
+    final encoded = ZipEncoder().encode(archive);
+    if (encoded == null) throw Exception('No se pudo crear el ZIP');
+    final f = File(outPath);
+    await f.parent.create(recursive: true);
+    await f.writeAsBytes(encoded, flush: true);
+    result = f;
+    onProgress(1, 'Listo');
+  });
+  if (done && result != null && context.mounted) {
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text('ZIP creado: ${_base(result!.path)} '
+            '(${fmtSize(await result!.length())})')));
+  }
+  return done ? result : null;
+}
+
+/// Pantalla principal de la fase 2: explorar un comprimido por dentro.
+class ArchiveScreen extends StatefulWidget {
+  final String path;
+  const ArchiveScreen({super.key, required this.path});
+  @override
+  State<ArchiveScreen> createState() => _ArchiveState();
+}
+
+class _ArchiveState extends State<ArchiveScreen> {
+  List<_Entry> entries = [];
+  String prefix = ''; // carpeta interna actual ('' = raíz)
+  bool loading = true;
+  String? error;
+  String? password;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load({bool askPasswordOnError = true}) async {
+    setState(() {
+      loading = true;
+      error = null;
+    });
+    try {
+      final bytes = await File(widget.path).readAsBytes();
+      entries = _decode(widget.path, bytes, password);
+      // Forzar lectura del primer archivo: en ZIP cifrado sin
+      // contraseña correcta, el fallo puede salir al leer contenido.
+      final firstFile = entries.where((e) => e.isFile).firstOrNull;
+      if (firstFile?.file != null) {
+        final _ = firstFile!.file!.content;
+      }
+      if (mounted) setState(() => loading = false);
+    } catch (e) {
+      if (!mounted) return;
+      final isZip = widget.path.toLowerCase().endsWith('.zip') ||
+          widget.path.toLowerCase().endsWith('.jar');
+      if (isZip && askPasswordOnError) {
+        final pwd = await _askPassword(password == null
+            ? 'Este ZIP puede estar protegido con contraseña.'
+            : 'Contraseña incorrecta o archivo dañado. Inténtalo de nuevo.');
+        if (pwd != null) {
+          password = pwd;
+          await _load(askPasswordOnError: false);
+          return;
+        }
+      }
+      if (mounted) {
+        setState(() {
+          loading = false;
+          error = 'No se pudo abrir el comprimido.\n$e';
+        });
+      }
+    }
+  }
+
+  Future<String?> _askPassword(String message) async {
+    final ctrl = TextEditingController();
+    return showDialog<String>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: const Text('Contraseña'),
+        content: Column(mainAxisSize: MainAxisSize.min, children: [
+          Text(message),
+          const SizedBox(height: 10),
+          TextField(
+            controller: ctrl,
+            obscureText: true,
+            autofocus: true,
+            decoration: const InputDecoration(
+                labelText: 'Contraseña del ZIP', border: OutlineInputBorder()),
+            onSubmitted: (v) => Navigator.pop(c, v),
+          ),
+        ]),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(c), child: const Text('Cancelar')),
+          FilledButton(
+              onPressed: () => Navigator.pop(c, ctrl.text),
+              child: const Text('Abrir')),
+        ],
+      ),
+    );
+  }
+
+  /// Hijos inmediatos de la carpeta interna [prefix].
+  List<_Entry> get _children {
+    final out = <_Entry>[];
+    for (final e in entries) {
+      if (prefix.isEmpty) {
+        if (!e.path.contains('/')) out.add(e);
+      } else if (e.path.startsWith('$prefix/')) {
+        final rest = e.path.substring(prefix.length + 1);
+        if (rest.isNotEmpty && !rest.contains('/')) out.add(e);
+      }
+    }
+    out.sort((a, b) {
+      if (a.isFile != b.isFile) return a.isFile ? 1 : -1;
+      return a.name.toLowerCase().compareTo(b.name.toLowerCase());
+    });
+    return out;
+  }
+
+  int get _totalSize =>
+      entries.where((e) => e.isFile).fold(0, (s, e) => s + e.size);
+
+  Future<void> _extract(List<_Entry> toExtract, String destDir,
+      {bool stripPrefix = false}) async {
+    await Directory(destDir).create(recursive: true);
+    final files = toExtract.where((e) => e.isFile).toList();
+    final total = files.fold<int>(0, (s, e) => s + e.size);
+    var written = 0;
+    var extracted = 0;
+    final ok = await runWithProgress(context, title: 'Extrayendo…',
+        task: (onProgress, isCancelled) async {
+      for (final e in files) {
+        if (isCancelled()) return;
+        var inner = e.path;
+        if (stripPrefix && prefix.isNotEmpty && inner.startsWith('$prefix/')) {
+          inner = inner.substring(prefix.length + 1);
+        }
+        final target = _safeJoin(destDir, inner);
+        if (target == null) continue; // ruta peligrosa: se salta
+        onProgress(total == 0 ? 0 : written / total, e.name);
+        final data = e.file!.content;
+        final bytes = data is Uint8List
+            ? data
+            : Uint8List.fromList((data as List).cast<int>());
+        final out = File(await _uniquePath(target));
+        await out.parent.create(recursive: true);
+        final sink = out.openWrite();
+        const slice = 1024 * 1024;
+        for (var i = 0; i < bytes.length; i += slice) {
+          if (isCancelled()) {
+            await sink.close();
+            try {
+              await out.delete();
+            } catch (_) {}
+            return;
+          }
+          final end = i + slice > bytes.length ? bytes.length : i + slice;
+          sink.add(Uint8List.sublistView(bytes, i, end));
+          written += end - i;
+          onProgress(total == 0 ? 1 : written / total, e.name);
+          await sink.flush();
+        }
+        await sink.close();
+        extracted++;
+      }
+      onProgress(1, 'Listo');
+    });
+    if (mounted && ok) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text('$extracted archivo(s) extraído(s) en $destDir')));
+    }
+  }
+
+  Future<void> _extractMenu({List<_Entry>? only}) async {
+    final here = File(widget.path).parent.path;
+    final stem = _stem(_base(widget.path));
+    final choice = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: kCard,
+      builder: (c) => SafeArea(
+        child: Wrap(children: [
+          ListTile(
+            leading: const Icon(Icons.folder_open, color: kCyan),
+            title: const Text('Extraer aquí'),
+            subtitle: Text(here),
+            onTap: () => Navigator.pop(c, 'here'),
+          ),
+          ListTile(
+            leading: const Icon(Icons.create_new_folder, color: kGold),
+            title: const Text('Extraer en carpeta nueva'),
+            subtitle: Text('$here/$stem'),
+            onTap: () => Navigator.pop(c, 'new'),
+          ),
+          ListTile(
+            leading: const Icon(Icons.drive_file_move, color: kGreen),
+            title: const Text('Extraer en otra ruta…'),
+            onTap: () => Navigator.pop(c, 'pick'),
+          ),
+        ]),
+      ),
+    );
+    if (choice == null || !mounted) return;
+    final toExtract = only ??
+        (prefix.isEmpty
+            ? entries
+            : entries
+                .where((e) => e.path == prefix || e.path.startsWith('$prefix/'))
+                .toList());
+    String? dest;
+    if (choice == 'here') dest = here;
+    if (choice == 'new') dest = await _uniquePath('$here/$stem');
+    if (choice == 'pick') {
+      dest = await pickFolder(context, initial: here, title: 'Extraer en…');
+    }
+    if (dest == null || !mounted) return;
+    await _extract(toExtract, dest,
+        stripPrefix: only == null && prefix.isNotEmpty);
+  }
+
+  /// Extrae un archivo interno a temporal y lo abre con su visor.
+  Future<void> _openEntry(_Entry e) async {
+    if (!e.isFile) {
+      setState(() => prefix = e.path);
+      return;
+    }
+    try {
+      final tmpDir = Directory('$kAppDataDir/tmp-archive');
+      await tmpDir.create(recursive: true);
+      final tmp = File('${tmpDir.path}/${e.name}');
+      final data = e.file!.content;
+      await tmp.writeAsBytes(
+          data is Uint8List ? data : (data as List).cast<int>(),
+          flush: true);
+      if (!mounted) return;
+      final item = FileItem(tmp, await tmp.stat());
+      Widget? viewer;
+      if (imageExts.contains(item.ext)) {
+        viewer = ImageViewer(items: [item], index: 0);
+      } else if (videoExts.contains(item.ext)) {
+        viewer = VideoViewer(item: item);
+      } else if (audioExts.contains(item.ext)) {
+        viewer = AudioViewer(items: [item], index: 0);
+      } else if (item.ext == 'pdf') {
+        viewer = PdfViewer(item: item);
+      } else if (item.ext == 'apk') {
+        viewer = ApkViewer(item: item);
+      } else if ({'txt', 'md', 'json', 'xml', 'csv', 'log'}
+          .contains(item.ext)) {
+        viewer = TextViewer(item: item);
+      } else if (isBrowsableArchive(item.path)) {
+        viewer = ArchiveScreen(path: item.path);
+      }
+      if (viewer != null) {
+        await Navigator.push(
+            context, MaterialPageRoute(builder: (_) => viewer!));
+      } else {
+        await Native.openWith(item.path, '*/*');
+      }
+    } catch (err) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('No se pudo abrir ${e.name}: $err')));
+      }
+    }
+  }
+
+  Future<void> _entryMenu(_Entry e) async {
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: kCard,
+      builder: (c) => SafeArea(
+        child: Wrap(children: [
+          ListTile(
+            leading: const Icon(Icons.open_in_new, color: kCyan),
+            title: Text(e.isFile ? 'Abrir' : 'Entrar'),
+            onTap: () {
+              Navigator.pop(c);
+              _openEntry(e);
+            },
+          ),
+          ListTile(
+            leading: const Icon(Icons.unarchive, color: kGold),
+            title: Text(
+                e.isFile ? 'Extraer este archivo…' : 'Extraer esta carpeta…'),
+            onTap: () {
+              Navigator.pop(c);
+              final sel = e.isFile
+                  ? [e]
+                  : entries
+                      .where((x) =>
+                          x.path == e.path || x.path.startsWith('${e.path}/'))
+                      .toList();
+              _extractMenu(only: sel);
+            },
+          ),
+          ListTile(
+            leading: const Icon(Icons.info, color: kGreen),
+            title: const Text('Propiedades'),
+            onTap: () {
+              Navigator.pop(c);
+              showDialog<void>(
+                context: context,
+                builder: (c2) => AlertDialog(
+                  title: Text(e.name),
+                  content: Text('Ruta interna: ${e.path}\n'
+                      'Tipo: ${e.isFile ? 'Archivo' : 'Carpeta'}\n'
+                      'Tamaño sin comprimir: ${e.isFile ? fmtSize(e.size) : '-'}'),
+                  actions: [
+                    FilledButton(
+                        onPressed: () => Navigator.pop(c2),
+                        child: const Text('Cerrar'))
+                  ],
+                ),
+              );
+            },
+          ),
+        ]),
+      ),
+    );
+  }
+
+  IconData _icon(_Entry e) {
+    if (!e.isFile) return Icons.folder;
+    final ext =
+        e.name.contains('.') ? e.name.split('.').last.toLowerCase() : '';
+    if (imageExts.contains(ext)) return Icons.image;
+    if (videoExts.contains(ext)) return Icons.movie;
+    if (audioExts.contains(ext)) return Icons.music_note;
+    if (ext == 'pdf') return Icons.picture_as_pdf;
+    if (ext == 'apk') return Icons.android;
+    if (archiveExts.contains(ext)) return Icons.archive;
+    return Icons.insert_drive_file;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final name = _base(widget.path);
+    if (isUnsupportedArchive(widget.path)) {
+      return Scaffold(
+        appBar: AppBar(title: Text(name)),
+        body: Padding(
+          padding: const EdgeInsets.all(20),
+          child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+            const Icon(Icons.archive, size: 80, color: kGold),
+            const SizedBox(height: 16),
+            Text(
+              'El formato ${name.split('.').last.toUpperCase()} no se puede '
+              'abrir dentro de MauriExplorerAr: el motor de descompresión '
+              'incluido (paquete archive) no soporta RAR ni 7z.\n\n'
+              'Puedes abrirlo con otra aplicación instalada en el '
+              'dispositivo que sí los soporte.',
+              textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: 20),
+            FilledButton.icon(
+              icon: const Icon(Icons.apps),
+              label: const Text('Abrir con otra app'),
+              onPressed: () => Native.openWith(widget.path, '*/*'),
+            ),
+          ]),
+        ),
+      );
+    }
+    final crumbs = prefix.isEmpty ? <String>[] : prefix.split('/');
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(name, overflow: TextOverflow.ellipsis),
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.key),
+            tooltip: 'Contraseña',
+            onPressed: () async {
+              final pwd = await _askPassword(
+                  'Escribe la contraseña si el ZIP está protegido.');
+              if (pwd != null) {
+                password = pwd;
+                _load(askPasswordOnError: false);
+              }
+            },
+          ),
+          IconButton(
+            icon: const Icon(Icons.unarchive),
+            tooltip: 'Extraer',
+            onPressed: loading || error != null ? null : () => _extractMenu(),
+          ),
+        ],
+      ),
+      body: loading
+          ? const Center(child: CircularProgressIndicator())
+          : error != null
+              ? Padding(
+                  padding: const EdgeInsets.all(20),
+                  child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        const Icon(Icons.error_outline, size: 70, color: kGold),
+                        const SizedBox(height: 14),
+                        Text(error!, textAlign: TextAlign.center),
+                        const SizedBox(height: 18),
+                        Wrap(spacing: 10, children: [
+                          FilledButton.icon(
+                            icon: const Icon(Icons.refresh),
+                            label: const Text('Reintentar'),
+                            onPressed: () => _load(),
+                          ),
+                          FilledButton.icon(
+                            icon: const Icon(Icons.apps),
+                            label: const Text('Abrir con otra app'),
+                            onPressed: () =>
+                                Native.openWith(widget.path, '*/*'),
+                          ),
+                        ]),
+                      ]),
+                )
+              : Column(children: [
+                  Padding(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                    child: Row(children: [
+                      const Icon(Icons.archive, color: kCyan, size: 18),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: SingleChildScrollView(
+                          scrollDirection: Axis.horizontal,
+                          child: Row(children: [
+                            TextButton(
+                              onPressed: () => setState(() => prefix = ''),
+                              child: Text(_stem(name),
+                                  style: const TextStyle(color: kCyan)),
+                            ),
+                            for (var i = 0; i < crumbs.length; i++) ...[
+                              const Text('/',
+                                  style: TextStyle(color: Colors.white54)),
+                              TextButton(
+                                onPressed: () => setState(() =>
+                                    prefix = crumbs.take(i + 1).join('/')),
+                                child: Text(crumbs[i],
+                                    style: const TextStyle(color: kCyan)),
+                              ),
+                            ],
+                          ]),
+                        ),
+                      ),
+                      Text(
+                          '${entries.where((e) => e.isFile).length} archivos · '
+                          '${fmtSize(_totalSize)}',
+                          style: const TextStyle(
+                              color: Colors.white70, fontSize: 12)),
+                    ]),
+                  ),
+                  if (prefix.isNotEmpty)
+                    ListTile(
+                      leading: const Icon(Icons.arrow_upward, color: kGold),
+                      title: const Text('.. (subir)'),
+                      onTap: () => setState(() {
+                        final parts = prefix.split('/')..removeLast();
+                        prefix = parts.join('/');
+                      }),
+                    ),
+                  Expanded(
+                    child: _children.isEmpty
+                        ? const Center(child: Text('Carpeta vacía'))
+                        : ListView.builder(
+                            itemCount: _children.length,
+                            itemBuilder: (_, i) {
+                              final e = _children[i];
+                              return Padding(
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 10, vertical: 4),
+                                child: FocusCard(
+                                  onTap: () => _openEntry(e),
+                                  onLong: () => _entryMenu(e),
+                                  child: Row(children: [
+                                    Icon(_icon(e),
+                                        color: e.isFile ? kCyan : kGold,
+                                        size: 40),
+                                    const SizedBox(width: 12),
+                                    Expanded(
+                                      child: Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          children: [
+                                            Text(e.name,
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: const TextStyle(
+                                                    fontWeight:
+                                                        FontWeight.w600)),
+                                            Text(
+                                                e.isFile
+                                                    ? fmtSize(e.size)
+                                                    : 'Carpeta',
+                                                style: const TextStyle(
+                                                    color: Colors.white70,
+                                                    fontSize: 12)),
+                                          ]),
+                                    ),
+                                    IconButton(
+                                      icon: const Icon(Icons.more_vert),
+                                      onPressed: () => _entryMenu(e),
+                                    ),
+                                  ]),
+                                ),
+                              );
+                            },
+                          ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.all(12),
+                    child: FilledButton.icon(
+                      icon: const Icon(Icons.unarchive),
+                      label: Text(prefix.isEmpty
+                          ? 'Extraer todo…'
+                          : 'Extraer esta carpeta…'),
+                      onPressed: () => _extractMenu(),
+                    ),
+                  ),
+                ]),
+    );
+  }
+}
