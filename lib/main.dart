@@ -384,7 +384,7 @@ class _HomeScreenState extends State<HomeScreen> {
         _storageCard(),
         const SectionTitle('Explorar'),
         _grid(big, isTv, onTap: (cat) {
-          if (cat.title == 'Papelera') return _openTrash();
+          if (cat.title == 'Papelera') { _openTrash(); return; }
           if (cat.title == 'SD / USB' && !hasExternal) {
             ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
                 content: Text('No se detectó ninguna SD ni USB conectado. '
