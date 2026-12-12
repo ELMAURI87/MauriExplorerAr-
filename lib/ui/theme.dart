@@ -427,15 +427,27 @@ class _ElectricTapState extends State<ElectricTap> with SingleTickerProviderStat
       onKeyEvent: _onKey,
       child: Semantics(
         button: widget.onTap != null,
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
+        // InkWell (v2.0.1): toque fiable en móvil; canRequestFocus:false
+        // para que el D-pad lo gestione solo el Focus exterior (sin doble
+        // activación). La descarga eléctrica se mantiene en onTapDown.
+        child: Material(
+          color: Colors.transparent,
+          child: InkWell(
+          canRequestFocus: false,
+          borderRadius: BorderRadius.circular(widget.borderRadius),
+          splashColor: widget.sparkColor.withOpacity(.18),
+          highlightColor: widget.sparkColor.withOpacity(.10),
           onTapDown: (d) {
             setState(() => _pressed = true);
             _discharge(d.localPosition);
           },
-          onTapUp: (_) => setState(() => _pressed = false),
           onTapCancel: () => setState(() => _pressed = false),
-          onTap: widget.onTap,
+          onTap: widget.onTap == null
+              ? null
+              : () {
+                  setState(() => _pressed = false);
+                  widget.onTap!.call();
+                },
           onLongPress: widget.onLongPress == null
               ? null
               : () {
@@ -471,6 +483,7 @@ class _ElectricTapState extends State<ElectricTap> with SingleTickerProviderStat
               ),
             );
           }),
+          ),
         ),
       ),
     );

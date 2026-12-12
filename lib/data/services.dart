@@ -9,6 +9,13 @@ class Native {
   static Future<void> installApk(String p) => _c.invokeMethod('installApk', {'path': p});
   static Future<Map<String,dynamic>> apkInfo(String p) async => Map<String,dynamic>.from(await _c.invokeMethod('apkInfo', {'path': p}) ?? {});
   static Future<void> openWith(String p, String mime) => _c.invokeMethod('openWith', {'path': p, 'mime': mime});
+  /// BIBLIOTECA: rutas reales vía MediaStore nativo (kind: images, video,
+  /// audio, documents, apk, compressed, recent), fecha descendente.
+  static Future<List<Map<String,dynamic>>> mediaFiles(String kind, {int limit=800}) async {
+    final r = await _c.invokeMethod<List>('mediaFiles', {'kind': kind, 'limit': limit});
+    return (r ?? []).map((e)=>Map<String,dynamic>.from(e as Map)).toList();
+  }
+  static Future<void> requestMediaPermissions() => _c.invokeMethod('requestMediaPermissions');
   static Future<List<String>> sharedFiles() async => (await _c.invokeMethod<List>('sharedFiles'))?.cast<String>() ?? [];
 }
 class Store {

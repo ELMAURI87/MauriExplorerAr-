@@ -78,3 +78,35 @@ versión encima de la anterior sin desinstalar y sin perder datos.
   dependencias actuales (exigen compileSdk ≥34): usar versión reciente.
 - Mensajes que prometen enlace seguro o URL de descarga sin llevarlos en el
   texto: verificar siempre el texto compuesto antes de enviar.
+
+## v2.0.1 (2026-12-12) — correcciones tras prueba en teléfono de Mauricio
+- LOCAL solo almacenamiento real: tarjeta almacenamiento + LIMPIAR,
+  Almacenamiento, Descargas, SD/USB (sin unidad: aviso, no abre raíz) y
+  Papelera. Fuera Imágenes/Audio/Vídeos/Documentos/Comprimidos/Recientes/
+  Aplicaciones de LOCAL (viven solo en BIBLIOTECA).
+- BIBLIOTECA funcional: método nativo `mediaFiles` en MainActivity.kt
+  (canal `mauriexplorer/native`, hilo de fondo) que consulta MediaStore
+  por tipo (images/video/audio/documents/apk/compressed/recent), rutas
+  reales, fecha descendente, límite 800. ExplorerScreen lo usa con
+  `libraryKind`; si MediaStore devuelve vacío, escaneo acotado de carpetas
+  conocidas (DCIM, Pictures, Movies, Music, Download, Documents, WhatsApp/
+  Telegram Media) saltando Android/data, Android/obb y ocultas, con error
+  por carpeta sin abortar todo. Estados visibles: «Buscando en tu
+  biblioteca…», contador + fuente (MediaStore/carpetas), vacío/error con
+  Reintentar y Conceder permiso (`requestMediaPermissions` + todos los
+  archivos). Recientes = últimos archivos reales de MediaStore.Files.
+  Antes: escaneo recursivo de todo /storage/emulated/0 que se abortaba/
+  eternizaba y la biblioteca salía vacía.
+- RED funcional: la pestaña muestra directamente todas las opciones
+  (`NetworkOptions` en network.dart: PasaArchivos local, Internet,
+  Servidores HTTP/FTP, Cliente FTP, Cliente WebDAV, SFTP/SMB, Recibidos),
+  cada una abre su pantalla al tocar y con D-pad. ElectricTap usa InkWell
+  con `canRequestFocus:false` (toque fiable, sin doble activación D-pad).
+  Errores de servidor local/FTP visibles con Reintentar (lastError en
+  LocalNode/_FtpServer); SFTP/SMB honesto con botones que abren FTP,
+  WebDAV o PasaArchivos local; compartir desde el explorador abre
+  PasaArchivos real (ya no «llega en la fase 4»).
+- Versión 2.0.1+3. Firma: la misma estable de siempre (keystore
+  `android/app/mauriexplorer.jks` en repo, CN=Mauricio Flores, huella
+  7d4e3866…78ac7, debug+release, guardián en workflow). No tocar el
+  keystore jamás: cada versión se instala encima sin perder datos.

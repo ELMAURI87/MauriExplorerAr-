@@ -36,7 +36,15 @@ class _Category {
   final Color color;
   final String path;
   final Set<String>? onlyExts;
-  const _Category(this.title, this.subtitle, this.icon, this.color, this.path, [this.onlyExts]);
+  /// Categoría de BIBLIOTECA vía MediaStore (images/video/audio/documents/
+  /// apk/compressed/recent). Null = carpeta normal de LOCAL/RED.
+  final String? kind;
+  const _Category(this.title, this.subtitle, this.icon, this.color, this.path,
+      [this.onlyExts])
+      : kind = null;
+  const _Category.lib(this.title, this.subtitle, this.icon, this.color, this.kind)
+      : path = _root,
+        onlyExts = null;
 }
 
 class HomeScreen extends StatefulWidget {
@@ -88,7 +96,11 @@ class _HomeScreenState extends State<HomeScreen> {
       context,
       MaterialPageRoute(
         builder: (_) =>
-            ExplorerScreen(title: cat.title, path: cat.path, onlyExts: cat.onlyExts),
+            ExplorerScreen(
+                title: cat.title,
+                path: cat.path,
+                onlyExts: cat.onlyExts,
+                libraryKind: cat.kind),
       ),
     );
   }
@@ -346,23 +358,23 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   // ── LOCAL ────────────────────────────────────────────────────────────────
+  // Solo almacenamiento real (v2.0.1, pedido de Mauricio: «En local debes
+  // quitar los accesos a biblioteca»). Imágenes/Audio/Vídeos/Documentos/
+  // Comprimidos/Recientes/Aplicaciones viven solo en BIBLIOTECA.
   Widget _localTab(bool isTv) {
+    final hasExternal = _vols.length > 1;
     final big = <_Category>[
       const _Category('Almacenamiento', 'Memoria interna', Icons.storage, kCyan, _root),
       const _Category(
           'Descargas', 'Carpeta Download', Icons.download, kBlue, '$_root/Download'),
-      const _Category(
-          'Aplicaciones', 'Archivos APK', Icons.android, Color(0xFF3DDC84), _root, {'apk'}),
+      _Category(
+          'SD / USB',
+          hasExternal ? 'Unidad externa' : 'Sin unidad externa',
+          Icons.sd_card,
+          kTeal,
+          hasExternal ? _vols[1] : _root),
       // Papelera se abre con _openTrash (crea la carpeta si no existe).
       const _Category('Papelera', 'Archivos eliminados', Icons.delete, kRed, _trashPath),
-      _Category('SD / USB', _vols.length > 1 ? 'Unidad externa' : 'Sin unidad externa',
-          Icons.sd_card, kTeal, _vols.length > 1 ? _vols[1] : _root),
-      const _Category('Documentos', 'PDF, texto y oficina', Icons.description, kBlue, _root,
-          docExts),
-      const _Category('Comprimidos', 'ZIP, RAR, 7z…', Icons.inventory_2, kOrange, _root,
-          archiveExts),
-      const _Category(
-          'Recientes', 'Últimos descargados', Icons.history, kViolet, '$_root/Download'),
     ];
     return Column(
       key: const ValueKey('local'),
@@ -370,24 +382,17 @@ class _HomeScreenState extends State<HomeScreen> {
       children: [
         const SizedBox(height: 18),
         _storageCard(),
-        const SectionTitle('Acceso rápido'),
-        Row(
-          children: [
-            Expanded(
-                child: _quick(const _Category(
-                    'Imágenes', '', Icons.image, kViolet, _root, imageExts))),
-            const SizedBox(width: 12),
-            Expanded(
-                child: _quick(const _Category(
-                    'Audio', '', Icons.music_note, kGreen, _root, audioExts))),
-            const SizedBox(width: 12),
-            Expanded(
-                child: _quick(const _Category(
-                    'Vídeos', '', Icons.play_circle_fill, kPink, _root, videoExts))),
-          ],
-        ),
         const SectionTitle('Explorar'),
-        _grid(big, isTv, onTap: (cat) => cat.title == 'Papelera' ? _openTrash() : _open(cat)),
+        _grid(big, isTv, onTap: (cat) {
+          if (cat.title == 'Papelera') return _openTrash();
+          if (cat.title == 'SD / USB' && !hasExternal) {
+            ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+                content: Text('No se detectó ninguna SD ni USB conectado. '
+                    'Conéctalo y pulsa actualizar.')));
+            return;
+          }
+          _open(cat);
+        }),
       ],
     );
   }
@@ -462,36 +467,25 @@ class _HomeScreenState extends State<HomeScreen> {
         ),
       );
 
-  Widget _quick(_Category cat) => ElectricCard(
-        accent: cat.color,
-        padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 8),
-        onTap: () => _open(cat),
-        child: Column(
-          children: [
-            OrbIcon3D(icon: cat.icon, color: cat.color, size: 54),
-            const SizedBox(height: 10),
-            Text(cat.title,
-                style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 15)),
-          ],
-        ),
-      );
-
   // ── BIBLIOTECA ───────────────────────────────────────────────────────────
+  // Cada icono abre su categoría real vía MediaStore nativo (v2.0.1):
+  // al pulsar debe verse contenido, con contador y fecha descendente.
   Widget _libraryTab(bool isTv) {
     final cats = <_Category>[
-      const _Category('Imágenes', 'Fotos y capturas', Icons.image, kViolet, _root, imageExts),
-      const _Category(
-          'Vídeos', 'Películas y clips', Icons.play_circle_fill, kPink, _root, videoExts),
-      const _Category('Audio', 'Música y notas de voz', Icons.music_note, kGreen, _root,
-          audioExts),
-      const _Category(
-          'Documentos', 'PDF, texto y oficina', Icons.description, kBlue, _root, docExts),
-      const _Category(
-          'Aplicaciones', 'Archivos APK', Icons.android, Color(0xFF3DDC84), _root, {'apk'}),
-      const _Category(
-          'Comprimidos', 'ZIP, RAR, 7z…', Icons.inventory_2, kOrange, _root, archiveExts),
-      const _Category(
-          'Recientes', 'Últimos descargados', Icons.history, kViolet, '$_root/Download'),
+      const _Category.lib(
+          'Imágenes', 'Fotos y capturas', Icons.image, kViolet, 'images'),
+      const _Category.lib(
+          'Vídeos', 'Películas y clips', Icons.play_circle_fill, kPink, 'video'),
+      const _Category.lib(
+          'Audio', 'Música y notas de voz', Icons.music_note, kGreen, 'audio'),
+      const _Category.lib('Documentos', 'PDF, texto y oficina',
+          Icons.description, kBlue, 'documents'),
+      const _Category.lib('Aplicaciones', 'Archivos APK', Icons.android,
+          Color(0xFF3DDC84), 'apk'),
+      const _Category.lib('Comprimidos', 'ZIP, RAR, 7z…', Icons.inventory_2,
+          kOrange, 'compressed'),
+      const _Category.lib(
+          'Recientes', 'Últimos archivos', Icons.history, kViolet, 'recent'),
       const _Category(
           'Descargas', 'Carpeta Download', Icons.download, kBlue, '$_root/Download'),
     ];
@@ -506,56 +500,19 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   // ── RED ──────────────────────────────────────────────────────────────────
+  // Todas las opciones directamente en la pestaña (v2.0.1): antes había
+  // una sola tarjeta grande y Mauricio reportó que «allí no funciona nada».
   Widget _networkTab() => Column(
         key: const ValueKey('red'),
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           const SectionTitle('Red'),
-          ElectricCard(
-            accent: kTeal,
-            padding: const EdgeInsets.all(22),
-            onTap: () => Navigator.push(context,
-                MaterialPageRoute(builder: (_) => const NetworkScreen())),
-            child: const Column(
-              children: [
-                OrbIcon3D(icon: Icons.lan, color: kTeal, size: 76),
-                SizedBox(height: 16),
-                Text('PasaArchivos y red local',
-                    style: TextStyle(fontSize: 19, fontWeight: FontWeight.w800)),
-                SizedBox(height: 8),
-                Text(
-                  'Enviar y recibir archivos entre tus dispositivos '
-                  'directamente desde MauriExplorerAr: red local, internet, servidores y clientes.',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(color: Colors.white70, height: 1.4),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 14),
-          ElectricCard(
-            accent: kBlue,
-            onTap: () => _open(const _Category(
-                'Descargas', 'Carpeta Download', Icons.download, kBlue, '$_root/Download')),
-            child: const Row(
-              children: [
-                OrbIcon3D(icon: Icons.download, color: kBlue, size: 48),
-                SizedBox(width: 14),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text('Recibidos',
-                          style: TextStyle(fontWeight: FontWeight.w800, fontSize: 16)),
-                      Text('Archivos que llegan a Descargas',
-                          style: TextStyle(color: Colors.white70, fontSize: 13)),
-                    ],
-                  ),
-                ),
-                Icon(Icons.chevron_right, color: kCyan),
-              ],
-            ),
-          ),
+          NetworkOptions(onReceived: () async {
+            await Directory('$_root/Download').create(recursive: true);
+            if (!mounted) return;
+            _open(const _Category('Recibidos', 'Archivos que llegan a Descargas',
+                Icons.download, kBlue, '$_root/Download'));
+          }),
         ],
       );
 

@@ -180,9 +180,13 @@ Widget _bigOption(BuildContext context, IconData icon, Color color,
   );
 }
 
-/// Pantalla principal de Red (fase 4).
-class NetworkScreen extends StatelessWidget {
-  const NetworkScreen({super.key});
+/// Opciones de RED, visibles directamente en la pestaña RED de la home
+/// (v2.0.1: antes había una sola tarjeta grande y Mauricio reportó que
+/// «allí no funciona nada»). Cada opción abre su pantalla al tocar/D-pad.
+class NetworkOptions extends StatelessWidget {
+  /// Acción de «Recibidos» (la home abre Descargas); si es null, no se muestra.
+  final VoidCallback? onReceived;
+  const NetworkOptions({super.key, this.onReceived});
   @override
   Widget build(BuildContext context) {
     final options = <(IconData, Color, String, String, Widget Function())>[
@@ -190,7 +194,7 @@ class NetworkScreen extends StatelessWidget {
         Icons.wifi,
         kCyan,
         'PasaArchivos · Red local',
-        'Enviar y recibir en la misma WiFi, con QR',
+        'Enviar y recibir en la misma WiFi, con QR y código',
         () => const LocalPasaScreen()
       ),
       (
@@ -225,20 +229,55 @@ class NetworkScreen extends StatelessWidget {
         Icons.lock,
         Colors.white70,
         'SFTP / SMB',
-        'Conexión segura y carpetas Windows (ver estado)',
+        'Estado honesto y alternativas que sí funcionan',
         () => const SftpSmbScreen()
       ),
     ];
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        for (final o in options) ...[
+          _bigOption(context, o.$1, o.$2, o.$3, o.$4, o.$5),
+          const SizedBox(height: 12),
+        ],
+        if (onReceived != null)
+          FocusCard(
+            onTap: onReceived,
+            child: const Row(children: [
+              Icon(Icons.download, color: kBlue, size: 44),
+              SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('Recibidos',
+                          style: TextStyle(
+                              fontSize: 17, fontWeight: FontWeight.bold)),
+                      Text('Archivos que llegan a Descargas',
+                          style: TextStyle(color: Colors.white70)),
+                    ]),
+              ),
+              Icon(Icons.chevron_right, color: Colors.white54),
+            ]),
+          ),
+      ],
+    );
+  }
+}
+
+/// Pantalla principal de Red (fase 4).
+class NetworkScreen extends StatelessWidget {
+  const NetworkScreen({super.key});
+  @override
+  Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(title: const Text('Red')),
       body: ListView(
         padding: const EdgeInsets.all(16),
-        children: [
-          for (final o in options) ...[
-            _bigOption(context, o.$1, o.$2, o.$3, o.$4, o.$5),
-            const SizedBox(height: 12),
-          ],
-          const Text('Creado por Mauricio Flores',
+        children: const [
+          NetworkOptions(),
+          SizedBox(height: 12),
+          Text('Creado por Mauricio Flores',
               textAlign: TextAlign.center,
               style: TextStyle(color: kGold, fontWeight: FontWeight.w600)),
         ],
@@ -302,6 +341,7 @@ class LocalNode {
   final List<String> sharedFiles = []; // rutas servidas en /download/<i>
   final ValueNotifier<int> tick = ValueNotifier(0);
   bool get running => _server != null;
+  String? lastError;
   String get address => '${ip ?? '?'}:$httpPort';
   String get url => 'http://${ip ?? '127.0.0.1'}:$httpPort/';
 
@@ -309,11 +349,18 @@ class LocalNode {
 
   Future<void> start() async {
     if (running) return;
-    ip = await localIp();
+    lastError = null;
     try {
-      _server = await HttpServer.bind(InternetAddress.anyIPv4, kLocalHttpPort);
-    } catch (_) {
-      _server = await HttpServer.bind(InternetAddress.anyIPv4, 0);
+      ip = await localIp();
+      try {
+        _server = await HttpServer.bind(InternetAddress.anyIPv4, kLocalHttpPort);
+      } catch (_) {
+        _server = await HttpServer.bind(InternetAddress.anyIPv4, 0);
+      }
+    } catch (e) {
+      lastError = 'No se pudo iniciar el servidor local: $e';
+      _notify();
+      return;
     }
     httpPort = _server!.port;
     _server!.listen(_handle, onError: (_) {});
@@ -938,6 +985,24 @@ class _LocalPasaState extends State<LocalPasaScreen> {
             ],
           ]),
         ),
+        if (node.lastError != null) ...[
+          const SizedBox(height: 14),
+          Container(
+            decoration: card3d(accent: kRed),
+            padding: const EdgeInsets.all(14),
+            child: Column(children: [
+              Text(node.lastError!,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(color: kRed, fontWeight: FontWeight.w700)),
+              const SizedBox(height: 10),
+              FilledButton.icon(
+                icon: const Icon(Icons.refresh),
+                label: const Text('Reintentar'),
+                onPressed: () async { await node.start(); _refresh(); },
+              ),
+            ]),
+          ),
+        ],
         const SizedBox(height: 18),
         Row(children: [
           const Expanded(
@@ -1776,6 +1841,11 @@ class _LocalServersState extends State<LocalServersScreen> {
             'Sirven archivos solo en tu red local (misma WiFi), sin cifrar. '
             'Apágalos cuando no los uses.',
             style: TextStyle(color: Colors.white70)),
+        if (node.lastError != null || ftp.lastError != null) ...[
+          const SizedBox(height: 12),
+          Text(node.lastError ?? ftp.lastError!,
+              style: const TextStyle(color: kRed, fontWeight: FontWeight.w700)),
+        ],
         const SizedBox(height: 16),
         Container(
           decoration: card3d(),
@@ -1793,10 +1863,11 @@ class _LocalServersState extends State<LocalServersScreen> {
               Switch(
                 value: node.running,
                 onChanged: (v) async {
-                  if (v) {
-                    await node.start();
-                  } else {
-                    await node.stop();
+                  try {
+                    if (v) { await node.start(); } else { await node.stop(); }
+                  } catch (e) {
+                    if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(content: Text('Servidor HTTP: $e')));
                   }
                   _refresh();
                 },
@@ -1871,10 +1942,11 @@ class _LocalServersState extends State<LocalServersScreen> {
               Switch(
                 value: ftp.running,
                 onChanged: (v) async {
-                  if (v) {
-                    await ftp.start();
-                  } else {
-                    await ftp.stop();
+                  try {
+                    if (v) { await ftp.start(); } else { await ftp.stop(); }
+                  } catch (e) {
+                    if (mounted) ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(content: Text('Servidor FTP: $e')));
                   }
                   _refresh();
                 },
@@ -1916,13 +1988,20 @@ class _FtpServer {
   String password = _randomId().substring(0, 6);
   int port = kFtpPort;
   bool get running => _server != null;
+  String? lastError;
 
   Future<void> start() async {
     if (running) return;
+    lastError = null;
     try {
-      _server = await ServerSocket.bind(InternetAddress.anyIPv4, kFtpPort);
-    } catch (_) {
-      _server = await ServerSocket.bind(InternetAddress.anyIPv4, 0);
+      try {
+        _server = await ServerSocket.bind(InternetAddress.anyIPv4, kFtpPort);
+      } catch (_) {
+        _server = await ServerSocket.bind(InternetAddress.anyIPv4, 0);
+      }
+    } catch (e) {
+      lastError = 'No se pudo iniciar el servidor FTP: $e';
+      return;
     }
     port = _server!.port;
     _server!.listen((socket) => _handleClient(socket), onError: (_) {});
@@ -3219,14 +3298,28 @@ class _SftpSmbState extends State<SftpSmbScreen> {
           onPressed: _save,
         ),
         const SizedBox(height: 10),
+        const Text('Mientras tanto, con ese mismo equipo sí puedes:',
+            style: TextStyle(fontWeight: FontWeight.w700)),
+        const SizedBox(height: 10),
+        FilledButton.icon(
+          icon: const Icon(Icons.folder_shared),
+          label: const Text('Abrir Cliente FTP'),
+          onPressed: () => Navigator.push(context,
+              MaterialPageRoute(builder: (_) => const FtpClientScreen())),
+        ),
+        const SizedBox(height: 10),
+        FilledButton.icon(
+          icon: const Icon(Icons.cloud),
+          label: const Text('Abrir Cliente WebDAV'),
+          onPressed: () => Navigator.push(context,
+              MaterialPageRoute(builder: (_) => const WebDavClientScreen())),
+        ),
+        const SizedBox(height: 10),
         OutlinedButton.icon(
-          icon: const Icon(Icons.link_off),
-          label: const Text('Conectar (aún no disponible)'),
-          onPressed: () {
-            ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-                content: Text('SFTP/SMB aún no está activado en esta versión. '
-                    'Usa FTP, WebDAV o PasaArchivos mientras tanto.')));
-          },
+          icon: const Icon(Icons.wifi),
+          label: const Text('Abrir PasaArchivos · Red local'),
+          onPressed: () => Navigator.push(context,
+              MaterialPageRoute(builder: (_) => const LocalPasaScreen())),
         ),
       ]),
     );

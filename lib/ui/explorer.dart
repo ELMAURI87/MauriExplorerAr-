@@ -5,26 +5,107 @@ import 'package:share_plus/share_plus.dart';
 import '../domain/models.dart'; import '../data/services.dart'; import 'theme.dart'; import 'viewers.dart'; import 'archives.dart'; import 'network.dart'; import 'search.dart';
 
 class ExplorerScreen extends StatefulWidget { final String title; final String path; final Set<String>? onlyExts;
-  const ExplorerScreen({super.key, required this.title, required this.path, this.onlyExts});
+  /// Categoría de BIBLIOTECA (images/video/audio/documents/apk/compressed/recent):
+  /// se carga vía MediaStore nativo, no escaneando todo el almacenamiento.
+  final String? libraryKind;
+  const ExplorerScreen({super.key, required this.title, required this.path, this.onlyExts, this.libraryKind});
   @override State<ExplorerScreen> createState()=>_ES(); }
 class _ES extends State<ExplorerScreen> {
   late String path; List<FileItem> items=[]; bool grid=false, hidden=false, asc=true, loading=true;
   SortMode sort=SortMode.name; String filter=''; final selected=<String>{};
   List<String> clipboard=[]; bool cut=false; Set<String> favs={};
-  @override void initState(){ super.initState(); path=widget.path; _load(); }
-  Future<void> _load() async { setState(()=>loading=true);
-    final store=await Store.load(); favs=((store['favs'] as List?)??[]).cast<String>().toSet();
-    try { var all = widget.onlyExts==null ? await listDir(path, hidden:hidden, sort:sort, asc:asc, filter:filter)
-        : await _scan(path, widget.onlyExts!);
-      items=all; } catch(e){ items=[]; }
+  String? error; String source='';
+  bool get isLibrary => widget.libraryKind!=null;
+  @override void initState(){ super.initState(); path=widget.path;
+    if(isLibrary){ sort=SortMode.date; asc=false; } _load(); }
+  Future<void> _load() async { if(mounted) setState(()=>loading=true);
+    error=null;
+    try { final store=await Store.load(); favs=((store['favs'] as List?)??[]).cast<String>().toSet(); } catch(_){}
+    try {
+      if(isLibrary) { items=await _loadLibrary(widget.libraryKind!); }
+      else if(widget.onlyExts!=null) { items=await _scanKnown(widget.onlyExts!, [path]); source='carpetas conocidas'; }
+      else { items=await listDir(path, hidden:hidden, sort:sort, asc:asc); source=''; }
+    } catch(e){ items=[]; error='$e'; }
     if(mounted) setState(()=>loading=false); }
-  Future<List<FileItem>> _scan(String root, Set<String> exts) async {
-    final out=<FileItem>[]; var count=0;
-    try { await for(final e in Directory(root).list(recursive:true, followLinks:false)) {
-      if(e is File){ final ext=e.path.split('.').last.toLowerCase();
-        if(exts.contains(ext) && (filter.isEmpty || e.path.toLowerCase().contains(filter.toLowerCase()))){
-          try{ out.add(FileItem(e, await e.stat())); }catch(_){} if(++count>2000) break; } } } } catch(_){}
-    out.sort((a,b)=>b.modified.compareTo(a.modified)); return out; }
+  /// BIBLIOTECA de verdad: MediaStore nativo primero (rápido, rutas reales);
+  /// si devuelve vacío (sin permiso o sin indexar), escaneo acotado de
+  /// carpetas conocidas, saltando Android/ocultas y sin abortar por carpeta.
+  Future<List<FileItem>> _loadLibrary(String kind) async {
+    try {
+      final rows=await Native.mediaFiles(kind, limit:800);
+      final out=<FileItem>[];
+      for(final r in rows){ final p='${r['path']??''}'; if(p.isEmpty) continue;
+        try{ final f=File(p); final st=f.statSync();
+          if(st.type==FileSystemEntityType.file) out.add(FileItem(f, st)); }catch(_){} }
+      if(out.isNotEmpty){ source='MediaStore de Android'; return out; }
+    } catch(e){ error='MediaStore: $e'; }
+    final out=await _scanKnown(_extsFor(kind), _foldersFor(kind));
+    source='carpetas conocidas (MediaStore vacío)';
+    return out;
+  }
+  Set<String>? _extsFor(String kind)=>switch(kind){
+    'images'=>imageExts, 'video'=>videoExts, 'audio'=>audioExts,
+    'documents'=>docExts, 'apk'=>{'apk'}, 'compressed'=>archiveExts, _=>null};
+  List<String> _foldersFor(String kind){
+    const r='/storage/emulated/0';
+    const wa=['$r/Android/media/com.whatsapp/WhatsApp/Media','$r/WhatsApp/Media',
+      '$r/Android/media/org.telegram.messenger/Telegram'];
+    return switch(kind){
+      'images'=>['$r/DCIM','$r/Pictures','$r/Download',...wa],
+      'video'=>['$r/Movies','$r/DCIM','$r/Download','$r/Pictures',...wa],
+      'audio'=>['$r/Music','$r/Download','$r/Recordings','$r/Documents',...wa],
+      'documents'=>['$r/Documents','$r/Download','$r/MauriExplorerAr'],
+      'apk'=>['$r/Download','$r/Documents','$r/MauriExplorerAr'],
+      'compressed'=>['$r/Download','$r/Documents','$r/MauriExplorerAr'],
+      _=>['$r/Download','$r/DCIM','$r/Pictures','$r/Movies','$r/Music','$r/Documents',...wa]};
+  }
+  Future<List<FileItem>> _scanKnown(Set<String>? exts, List<String> roots) async {
+    final out=<FileItem>[]; final seen=<String>{};
+    for(final rootPath in roots){
+      final stack=<(String,int)>[(rootPath,0)];
+      while(stack.isNotEmpty && out.length<1500){
+        final (dir,depth)=stack.removeLast();
+        try{
+          await for(final e in Directory(dir).list(followLinks:false)){
+            final name=e.path.split('/').last;
+            if(e is Directory){
+              if(depth>=6 || name.startsWith('.')) continue;
+              // No bajar a Android/ salvo las rutas WhatsApp/Telegram ya
+              // dadas como raíz explícita (esas entran por roots).
+              if(name=='Android' && dir=='/storage/emulated/0') continue;
+              if(e.path.contains('/Android/data')||e.path.contains('/Android/obb')) continue;
+              stack.add((e.path,depth+1));
+            } else if(e is File){
+              if(name.startsWith('.')) continue;
+              final ext=name.contains('.')?name.split('.').last.toLowerCase():'';
+              if(exts!=null && !exts.contains(ext)) continue;
+              if(!seen.add(e.path)) continue;
+              try{ out.add(FileItem(e, e.statSync())); }catch(_){}
+              if(out.length>=1500) break;
+            }
+          }
+        }catch(_){ /* carpeta sin permiso: se salta, no aborta todo */ }
+      }
+    }
+    out.sort((a,b)=>b.modified.compareTo(a.modified));
+    return out.take(800).toList();
+  }
+  List<FileItem> get displayed {
+    var out=items.where((e)=>filter.isEmpty||e.name.toLowerCase().contains(filter.toLowerCase())).toList();
+    if(isLibrary){ out.sort((a,b){ int r=0;
+      switch(sort){ case SortMode.name: r=a.name.toLowerCase().compareTo(b.name.toLowerCase()); break;
+        case SortMode.date: r=a.modified.compareTo(b.modified); break;
+        case SortMode.size: r=a.size.compareTo(b.size); break;
+        case SortMode.type: r=a.ext.compareTo(b.ext); break; }
+      return asc?r:-r; }); }
+    return out;
+  }
+  Future<void> _grantAndRetry() async {
+    try{ await Native.requestMediaPermissions(); }catch(_){}
+    try{ await Native.requestAllFiles(); }catch(_){}
+    await Future<void>.delayed(const Duration(milliseconds:600));
+    _load();
+  }
   void _open(FileItem it){ if(it.isDir){ Navigator.push(context, MaterialPageRoute(
       builder:(_)=>ExplorerScreen(title:it.name, path:it.path))); return; }
     final same=items.where((e)=>!e.isDir).toList(); final idx=same.indexWhere((e)=>e.path==it.path);
@@ -53,7 +134,7 @@ class _ES extends State<ExplorerScreen> {
         favs.contains(it.path)?favs.remove(it.path):favs.add(it.path);
         final s=await Store.load(); s['favs']=favs.toList(); await Store.save(s); setState((){}); }),
       _mi(c, Icons.share, 'Compartir', ()=>_share(sel)),
-      _mi(c, Icons.archive, 'Comprimir a ZIP', () async { await compressToZip(context, sel, destDir: path); _load(); }),
+      _mi(c, Icons.archive, 'Comprimir a ZIP', () async { await compressToZip(context, sel, destDir: isLibrary?File(it.path).parent.path:path); _load(); }),
       if(archiveExts.contains(it.ext)) _mi(c, Icons.unarchive, 'Extraer…', ()=>Navigator.push(context, MaterialPageRoute(builder:(_)=>ArchiveScreen(path:it.path)))),
       _mi(c, Icons.folder_open, 'Ir a su carpeta', ()=>Navigator.push(context, MaterialPageRoute(
         builder:(_)=>ExplorerScreen(title:'Carpeta', path:File(it.path).parent.path)))),
@@ -65,7 +146,8 @@ class _ES extends State<ExplorerScreen> {
   Future<void> _share(List<String> paths) async {
     await showModalBottomSheet(context:context, backgroundColor:kCard, builder:(c)=>SafeArea(child:Wrap(children:[
       ListTile(leading:const Icon(Icons.send,color:kCyan), title:const Text('PasaArchivos (dentro de la app)'),
-        subtitle:const Text('Fase 4: elegir dispositivo y enviar'), onTap:(){ Navigator.pop(c); _msg('PasaArchivos llega en la fase 4'); }),
+        subtitle:const Text('Red local o internet, directo'), onTap:(){ Navigator.pop(c);
+          Navigator.push(context, MaterialPageRoute(builder:(_)=>PasaShareScreen(paths:paths))); }),
       ListTile(leading:const Icon(Icons.share,color:kGold), title:const Text('Compartir de Android'),
         onTap:(){ Navigator.pop(c); Share.shareXFiles(paths.map((p)=>XFile(p)).toList()); }),
     ]))); }
@@ -99,38 +181,66 @@ class _ES extends State<ExplorerScreen> {
           case 'name': sort=SortMode.name; break; case 'date': sort=SortMode.date; break;
           case 'size': sort=SortMode.size; break; case 'type': sort=SortMode.type; break;
           case 'folder': await _create(true); return; case 'file': await _create(false); return; }
-          _load(); }, itemBuilder:(_)=>[
+          if(isLibrary){ if(mounted) setState((){}); } else _load(); }, itemBuilder:(_)=>[
           const PopupMenuItem(value:'name', child:Text('Ordenar por nombre')),
           const PopupMenuItem(value:'date', child:Text('Ordenar por fecha')),
           const PopupMenuItem(value:'size', child:Text('Ordenar por tamaño')),
           const PopupMenuItem(value:'type', child:Text('Ordenar por tipo')),
           const PopupMenuItem(value:'asc', child:Text('Invertir orden')),
           PopupMenuItem(value:'hidden', child:Text(hidden?'Ocultar ocultos':'Mostrar ocultos')),
-          const PopupMenuItem(value:'folder', child:Text('Nueva carpeta')),
-          const PopupMenuItem(value:'file', child:Text('Nuevo archivo')),
+          if(!isLibrary) const PopupMenuItem(value:'folder', child:Text('Nueva carpeta')),
+          if(!isLibrary) const PopupMenuItem(value:'file', child:Text('Nuevo archivo')),
         ])]),
       body: Column(children:[
-        SingleChildScrollView(scrollDirection:Axis.horizontal, padding:const EdgeInsets.symmetric(horizontal:8),
+        if(!isLibrary) SingleChildScrollView(scrollDirection:Axis.horizontal, padding:const EdgeInsets.symmetric(horizontal:8),
           child: Row(children:[ for(var i=0;i<crumbs.length;i++) TextButton(
             onPressed:(){ path='/'+crumbs.take(i+1).join('/'); _load(); },
             child:Text(crumbs[i], style:const TextStyle(color:kCyan))) ])),
+        if(!loading) Padding(padding:const EdgeInsets.fromLTRB(14,6,14,0),
+          child: Align(alignment:Alignment.centerLeft, child: Text(
+            isLibrary ? '${displayed.length} archivo(s)${source.isEmpty?'':' · $source'}'
+                      : '${displayed.length} elemento(s)',
+            style:const TextStyle(color:Colors.white70, fontWeight:FontWeight.w600)))),
         Padding(padding:const EdgeInsets.symmetric(horizontal:12, vertical:4),
           child: TextField(decoration:const InputDecoration(prefixIcon:Icon(Icons.search), hintText:'Buscar en esta carpeta…',
             border:OutlineInputBorder(borderRadius:BorderRadius.all(Radius.circular(14)))),
-            onChanged:(v){ filter=v; _load(); })),
+            onChanged:(v)=>setState(()=>filter=v))),
         if(selected.isNotEmpty || clipboard.isNotEmpty) Container(color:kCard2, padding:const EdgeInsets.all(8),
           child: Row(children:[ Expanded(child:Text(selected.isNotEmpty?'${selected.length} seleccionado(s)':'${clipboard.length} en portapapeles')),
             if(clipboard.isNotEmpty) FilledButton(onPressed:() async {
-              for(final p in clipboard) cut?await moveEntity(p,path):await copyEntity(p,path);
+              final dest=isLibrary?'/storage/emulated/0/Download':path; for(final p in clipboard) cut?await moveEntity(p,dest):await copyEntity(p,dest);
               clipboard=[]; selected.clear(); _load(); }, child:const Text('Pegar aquí')),
             IconButton(icon:const Icon(Icons.close), onPressed:()=>setState((){selected.clear(); clipboard=[];})) ])),
-        Expanded(child: loading?const Center(child:CircularProgressIndicator())
-          : items.isEmpty?const Center(child:Text('Carpeta vacía'))
+        Expanded(child: loading
+          ? Center(child: Column(mainAxisSize:MainAxisSize.min, children:[
+              const CircularProgressIndicator(), const SizedBox(height:16),
+              Text(isLibrary?'Buscando en tu biblioteca…':'Cargando carpeta…',
+                style:const TextStyle(color:Colors.white70, fontWeight:FontWeight.w600))]))
+          : displayed.isEmpty ? _emptyState()
           : grid ? GridView.builder(padding:const EdgeInsets.all(12),
               gridDelegate:const SliverGridDelegateWithMaxCrossAxisExtent(maxCrossAxisExtent:150, mainAxisSpacing:10, crossAxisSpacing:10),
-              itemCount:items.length, itemBuilder:(_,i)=>_tile(items[i]))
-            : ListView.builder(itemCount:items.length, itemBuilder:(_,i)=>_row(items[i]))),
+              itemCount:displayed.length, itemBuilder:(_,i)=>_tile(displayed[i]))
+            : ListView.builder(itemCount:displayed.length, itemBuilder:(_,i)=>_row(displayed[i]))),
       ])); }
+  Widget _emptyState()=>Center(child: Padding(padding:const EdgeInsets.all(28),
+    child: Column(mainAxisSize:MainAxisSize.min, children:[
+      Icon(error!=null?Icons.error_outline:Icons.folder_open, size:56, color:kGold),
+      const SizedBox(height:14),
+      Text(filter.isNotEmpty ? 'Sin resultados para "$filter"'
+          : isLibrary ? 'No se encontraron archivos en ${widget.title}'
+          : 'Carpeta vacía',
+        textAlign:TextAlign.center, style:const TextStyle(fontSize:17, fontWeight:FontWeight.w800)),
+      const SizedBox(height:8),
+      Text(error!=null ? 'Error al cargar: $error'
+          : isLibrary ? 'Si sabes que hay archivos, concede el permiso de acceso a todos los archivos y reintenta.'
+          : 'No hay elementos visibles aquí.',
+        textAlign:TextAlign.center, style:const TextStyle(color:Colors.white70)),
+      const SizedBox(height:18),
+      Wrap(spacing:10, alignment:WrapAlignment.center, children:[
+        FilledButton.icon(icon:const Icon(Icons.refresh), label:const Text('Reintentar'), onPressed:_load),
+        OutlinedButton.icon(icon:const Icon(Icons.lock_open), label:const Text('Conceder permiso'), onPressed:_grantAndRetry),
+      ]),
+    ])));
   Widget _thumb(FileItem it)=> imageExts.contains(it.ext)
     ? ClipRRect(borderRadius:BorderRadius.circular(10), child:Image.file(File(it.path), width:52, height:52, fit:BoxFit.cover,
         cacheWidth:156, errorBuilder:(_,__,___)=>Icon(_icon(it), color:kCyan, size:40)))
