@@ -483,7 +483,7 @@ class _ES extends State<ExplorerScreen> {
       isDir:it.isDir, sizeBytes:it.size, modifiedMs:it.modified.millisecondsSinceEpoch, size:52);
   Widget _row(FileItem it)=>Padding(padding:const EdgeInsets.symmetric(horizontal:10, vertical:4),
     child: FocusCard(onTap:(){ if(selected.isNotEmpty){ setState(()=>selected.contains(it.path)?selected.remove(it.path):selected.add(it.path)); } else _open(it); },
-      onLong:(){ setState(()=>selected.add(it.path)); _menu(it); },
+      onLong:(){ setState(()=>selected.add(it.path)); },
       child: Row(children:[ _thumb(it), const SizedBox(width:12),
         Expanded(child: Column(crossAxisAlignment:CrossAxisAlignment.start, children:[
           Text(it.name, maxLines:1, overflow:TextOverflow.ellipsis, style:const TextStyle(fontWeight:FontWeight.w600)),
@@ -494,11 +494,13 @@ class _ES extends State<ExplorerScreen> {
         IconButton(icon:const Icon(Icons.more_vert), onPressed:()=>_menu(it)) ])));
   Widget _tile(FileItem it)=>FocusCard(
     onTap:(){ if(selected.isNotEmpty){ setState(()=>selected.contains(it.path)?selected.remove(it.path):selected.add(it.path)); } else _open(it); },
-    onLong:(){ setState(()=>selected.add(it.path)); _menu(it); },
+    onLong:(){ setState(()=>selected.add(it.path)); },
     child: Stack(children:[ Column(mainAxisAlignment:MainAxisAlignment.center, children:[ _thumb(it),
       Text(it.name, maxLines:2, overflow:TextOverflow.ellipsis, textAlign:TextAlign.center, style:const TextStyle(fontSize:12)) ]),
-      if(selected.contains(it.path)) const Positioned(top:0, right:0,
-        child:Icon(Icons.check_circle, color:kGreen, size:26)) ]));
+      if(selected.contains(it.path)) const Positioned(top:0, left:0,
+        child:Icon(Icons.check_circle, color:kGreen, size:26)),
+      Positioned(top:-8, right:-8, child:IconButton(
+        icon:const Icon(Icons.more_vert, size:20), onPressed:()=>_menu(it))) ]));
 }
 
 

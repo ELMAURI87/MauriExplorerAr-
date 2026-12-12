@@ -197,3 +197,10 @@ versión encima de la anterior sin desinstalar y sin perder datos.
   Seleccionar todo y Propiedades. Portapapeles con barra propia
   «Pegar aquí». Cuadrícula: tocar también marca/desmarca en selección.
   Misma firma estable de siempre.
+
+## v2.0.10 (2026-12-12) — pulsación larga selecciona
+- Pulsación larga en explorador/BIBLIOTECA/Recientes/búsqueda solo
+  selecciona el elemento (antes seleccionaba y abría además la hoja
+  de menú, que salía vacía y había que dar atrás). El menú completo
+  sigue en el botón ⋮ de cada fila y también en cuadrícula.
+  Misma firma estable de siempre.

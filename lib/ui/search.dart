@@ -876,7 +876,6 @@ class _SearchState extends State<SearchScreen> {
                         },
                         onLong: () {
                           if (!sel) setState(() => selected.add(e.path));
-                          _menu(e);
                         },
                         child: Row(children: [
                           FileThumb(
