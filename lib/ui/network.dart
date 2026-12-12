@@ -17,6 +17,7 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 import 'package:share_plus/share_plus.dart';
@@ -47,6 +48,41 @@ String _randomId() {
   final r = Random.secure();
   return List.generate(
       12, (_) => 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'[r.nextInt(31)]).join();
+}
+
+/// Botones Copiar / Compartir para un enlace o código del servidor.
+class CopyShareButtons extends StatelessWidget {
+  final String copyText;
+  final String shareText;
+  final String copiedMessage;
+  const CopyShareButtons({
+    super.key,
+    required this.copyText,
+    required this.shareText,
+    this.copiedMessage = 'Enlace copiado',
+  });
+  @override
+  Widget build(BuildContext context) {
+    return Row(children: [
+      Expanded(child: OutlinedButton.icon(
+        icon: const Icon(Icons.copy),
+        label: const Text('Copiar'),
+        onPressed: () async {
+          await Clipboard.setData(ClipboardData(text: copyText));
+          if (context.mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(content: Text(copiedMessage)));
+          }
+        },
+      )),
+      const SizedBox(width: 10),
+      Expanded(child: FilledButton.icon(
+        icon: const Icon(Icons.share),
+        label: const Text('Compartir'),
+        onPressed: () => Share.share(shareText),
+      )),
+    ]);
+  }
 }
 
 Future<String?> localIp() async {
@@ -2044,8 +2080,15 @@ class _ExploreServerState extends State<ExploreServerScreen> {
               ),
             ]),
             if (node.running) ...[
-              Text('Dirección: ${node.exploreUrl}',
+              SelectableText('Dirección: ${node.exploreUrl}',
                   style: const TextStyle(color: kCyan, fontWeight: FontWeight.w700)),
+              const SizedBox(height: 10),
+              CopyShareButtons(
+                copyText: node.exploreUrl,
+                shareText: 'Explora las carpetas compartidas de mi '
+                    'MauriExplorerAr en esta dirección (misma WiFi): '
+                    '${node.exploreUrl}',
+              ),
               const SizedBox(height: 10),
               Center(child: Container(color: Colors.white,
                   padding: const EdgeInsets.all(10),
@@ -4051,6 +4094,15 @@ class _InternetExploreState extends State<InternetExploreScreen> {
             const SizedBox(height: 10),
             Center(child: Container(color: Colors.white, padding: const EdgeInsets.all(10),
                 child: QrImageView(data: code!, size: 180))),
+            const SizedBox(height: 10),
+            CopyShareButtons(
+              copyText: code!,
+              copiedMessage: 'Código copiado',
+              shareText: 'Explora las carpetas compartidas de mi '
+                  'MauriExplorerAr por internet: abre Red > Servidor para '
+                  'explorar > Explorar otro dispositivo por internet y '
+                  'mete este código: $code',
+            ),
             const SizedBox(height: 10),
           ],
           Text(node.sharedFolders.isEmpty

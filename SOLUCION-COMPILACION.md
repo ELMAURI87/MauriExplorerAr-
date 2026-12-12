@@ -126,3 +126,9 @@ versión encima de la anterior sin desinstalar y sin perder datos.
   LOCAL/BIBLIOTECA/RED. Atrás/deslizar atrás en inicio abre diálogo
   «¿Deseas salir de la aplicación?» (Cancelar/Salir) en vez de cerrar
   de una vez (PopScope en HomeScreen).
+
+## v2.0.4 (2026-12-12) — copiar/compartir enlace del servidor
+- Red > Servidor para explorar: botones Copiar y Compartir junto a la
+  dirección WiFi local (copia la URL; comparte texto con la URL) y junto
+  al código de sala por internet (copia el código; comparte texto con
+  instrucciones y código). Misma firma estable.
