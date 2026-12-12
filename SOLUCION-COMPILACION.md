@@ -321,3 +321,10 @@ versión encima de la anterior sin desinstalar y sin perder datos.
   sigue deshaciendo el historial web como antes.
 - Si hay descargas en curso, el botón avisa antes de salir (al salir
   se cancelan) con «Seguir aquí» / «Salir». Misma firma estable.
+- Orden por defecto en el explorador: fecha descendente (más
+  recientes primero, carpetas primero como siempre) al entrar en
+  cualquier carpeta, BIBLIOTECA y Favoritos incluidos; los
+  selectores de carpeta/archivos heredan el defecto vía listDir.
+  Si Mauricio cambia el orden a mano (menú ⋮), su elección se guarda
+  en Store (`sortMode`/`sortAsc`) y se respeta en todas las carpetas
+  y al reabrir la app.

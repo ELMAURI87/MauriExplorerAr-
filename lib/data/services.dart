@@ -175,7 +175,10 @@ class Favorites {
     return missing.length;
   }
 }
-Future<List<FileItem>> listDir(String path, {bool hidden=false, SortMode sort=SortMode.name, bool asc=true, String filter=''}) async {
+/// Orden por defecto: fecha descendente (más recientes primero),
+/// carpetas primero. El explorador pasa el orden elegido por el
+/// usuario; los selectores heredan este defecto.
+Future<List<FileItem>> listDir(String path, {bool hidden=false, SortMode sort=SortMode.date, bool asc=false, String filter=''}) async {
   final dir = Directory(path); final out = <FileItem>[];
   await for (final e in dir.list(followLinks:false)) {
     final name = e.path.split('/').last;

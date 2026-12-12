@@ -14,8 +14,11 @@ class ExplorerScreen extends StatefulWidget { final String title; final String p
   const ExplorerScreen({super.key, required this.title, required this.path, this.onlyExts, this.libraryKind, this.fixedPaths});
   @override State<ExplorerScreen> createState()=>_ES(); }
 class _ES extends State<ExplorerScreen> {
-  late String path; List<FileItem> items=[]; bool grid=false, hidden=false, asc=true, loading=true;
-  SortMode sort=SortMode.name; String filter=''; final selected=<String>{};
+  late String path; List<FileItem> items=[]; bool grid=false, hidden=false, asc=false, loading=true;
+  // Orden por defecto al entrar en cualquier carpeta: fecha descendente
+  // (más recientes primero). Si Mauricio cambia el orden a mano, su
+  // elección se guarda y se respeta en todas las carpetas.
+  SortMode sort=SortMode.date; String filter=''; final selected=<String>{};
   // Favoritos: estado único compartido (Favorites), no una copia por
   // pantalla (esa copia vieja borraba favoritos al marcar en otra).
   Set<String> get favs => Favorites.current;
@@ -34,9 +37,18 @@ class _ES extends State<ExplorerScreen> {
   @override void initState(){ super.initState(); path=widget.path;
     Favorites.ensureLoaded();
     Favorites.notifier.addListener(_onFavsChanged);
-    if(isLibrary){ sort=SortMode.date; asc=false; }
     storageRoots().then((r){ if(mounted) setState(()=>roots=r); });
-    _load(); }
+    _initSort(); }
+  /// Aplica el orden guardado por el usuario (si lo cambió a mano);
+  /// sin preferencia guardada queda el defecto: fecha descendente.
+  Future<void> _initSort() async {
+    try{ final s=await Store.load();
+      final m=s['sortMode'] as String?; final a=s['sortAsc'] as bool?;
+      if(m!=null) sort=SortMode.values.firstWhere((e)=>e.name==m, orElse:()=>SortMode.date);
+      if(a!=null) asc=a;
+    }catch(_){}
+    if(mounted) _load(); }
+  Future<void> _saveSortPref() => Store.update((s){ s['sortMode']=sort.name; s['sortAsc']=asc; });
   Future<void> _load() async { if(mounted) setState(()=>loading=true);
     error=null;
     // Token de generación: una carga lenta de otra carpeta no puede
@@ -141,7 +153,10 @@ class _ES extends State<ExplorerScreen> {
   }
   List<FileItem> get displayed {
     var out=items.where((e)=>filter.isEmpty||e.name.toLowerCase().contains(filter.toLowerCase())).toList();
-    if(isLibrary || widget.onlyExts!=null || isFixed){ out.sort((a,b){ int r=0;
+    if(isLibrary || widget.onlyExts!=null || isFixed){ out.sort((a,b){
+      // Carpetas primero (igual que listDir en carpetas normales).
+      if(a.isDir!=b.isDir) return a.isDir?-1:1;
+      int r=0;
       switch(sort){ case SortMode.name: r=a.name.toLowerCase().compareTo(b.name.toLowerCase()); break;
         case SortMode.date: r=a.modified.compareTo(b.modified); break;
         case SortMode.size: r=a.size.compareTo(b.size); break;
@@ -560,6 +575,9 @@ class _ES extends State<ExplorerScreen> {
           case 'folder': await _create(true); return; case 'file': await _create(false); return;
           case 'organize': await _organize(); return;
           case 'restoreOrg': await _restoreOrganize(); return; }
+          // El orden elegido a mano se guarda y se respeta en todas
+          // las carpetas (el defecto sin preferencia es fecha desc.).
+          if(const {'name','date','size','type','asc'}.contains(v)) _saveSortPref();
           if(isLibrary){ if(mounted) setState((){}); } else _load(); }, itemBuilder:(_)=>[
           CheckedPopupMenuItem(value:'name', checked:sort==SortMode.name, child:const Text('Ordenar por nombre')),
           CheckedPopupMenuItem(value:'date', checked:sort==SortMode.date, child:const Text('Ordenar por fecha')),
