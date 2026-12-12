@@ -2100,6 +2100,28 @@ class _ExploreServerState extends State<ExploreServerScreen> {
           ),
           onChanged: (v) => node.explorePin = v.trim(),
         ),
+        const SizedBox(height: 20),
+        const Text('Por internet (fuera de tu WiFi)',
+            style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+        const Text(
+            'Con código de sala vía tu Cloudflare: directo entre '
+            'dispositivos y relay TURN solo si la red bloquea el directo. '
+            'Solo se exploran las carpetas compartidas de arriba.',
+            style: TextStyle(color: Colors.white70)),
+        const SizedBox(height: 10),
+        FilledButton.icon(
+          icon: const Icon(Icons.public),
+          label: const Text('Compartir por internet (crear código)'),
+          onPressed: () => Navigator.push(context, MaterialPageRoute(
+              builder: (_) => const InternetExploreScreen(host: true))),
+        ),
+        const SizedBox(height: 10),
+        OutlinedButton.icon(
+          icon: const Icon(Icons.travel_explore),
+          label: const Text('Explorar otro dispositivo por internet'),
+          onPressed: () => Navigator.push(context, MaterialPageRoute(
+              builder: (_) => const InternetExploreScreen(host: false))),
+        ),
       ]),
     );
   }
@@ -3625,6 +3647,462 @@ class _SftpSmbState extends State<SftpSmbScreen> {
           onPressed: () => Navigator.push(context,
               MaterialPageRoute(builder: (_) => const LocalPasaScreen())),
         ),
+      ]),
+    );
+  }
+}
+
+/// Explorar por INTERNET las carpetas compartidas: sala con código en el
+/// Worker Cloudflare de PasaArchivos (solo señalización), datos directos
+/// por WebRTC y relay TURN solo si la red bloquea el directo. El anfitrión
+/// solo expone LocalNode.sharedFolders; nada fuera de lo elegido.
+class InternetExploreScreen extends StatefulWidget {
+  final bool host;
+  const InternetExploreScreen({super.key, required this.host});
+  @override
+  State<InternetExploreScreen> createState() => _InternetExploreState();
+}
+
+class _InternetExploreState extends State<InternetExploreScreen> {
+  final node = LocalNode.instance;
+  String workerUrl = kDefaultWorkerUrl;
+  String? code;
+  String status = 'Sin conectar.';
+  String route = '';
+  bool connected = false;
+  bool pinOk = false;
+  final codeCtrl = TextEditingController();
+  final pinCtrl = TextEditingController();
+  WebSocket? _ws;
+  RTCPeerConnection? _pc;
+  RTCDataChannel? _dc;
+  Timer? _ping;
+  bool _remoteSet = false;
+  final List<RTCIceCandidate> _pendingIce = [];
+  // Invitado: navegación remota
+  int rootIdx = -1;
+  String rel = '';
+  List<Map<String, dynamic>> entries = [];
+  bool remoteWrite = false;
+  // Transferencia de archivo (descarga del invitado / subida si escritura)
+  IOSink? _sink;
+  String? _recvName;
+  int _recvTotal = 0, _recvDone = 0;
+  Completer<void>? _readyWait;
+  int _acked = 0;
+  String? _putDir; // anfitrión: carpeta destino de la subida entrante
+
+  @override
+  void initState() {
+    super.initState();
+    Store.load().then((s) {
+      final u = s['pasaWorkerUrl'] as String?;
+      if (u != null && u.isNotEmpty && mounted) setState(() => workerUrl = u);
+    });
+    if (widget.host) _createRoom();
+  }
+
+  @override
+  void dispose() {
+    _ping?.cancel();
+    _dc?.close();
+    _pc?.close();
+    _ws?.close();
+    codeCtrl.dispose();
+    pinCtrl.dispose();
+    super.dispose();
+  }
+
+  void _st(String s) { if (mounted) setState(() => status = s); }
+
+  Future<Map<String, dynamic>> _httpJson(String method, String path) async {
+    final client = HttpClient();
+    try {
+      final req = method == 'POST'
+          ? await client.postUrl(Uri.parse('$workerUrl$path'))
+          : await client.getUrl(Uri.parse('$workerUrl$path'));
+      final resp = await req.close();
+      final body = await resp.transform(utf8.decoder).join();
+      if (resp.statusCode != HttpStatus.ok) throw Exception('HTTP ${resp.statusCode}');
+      return jsonDecode(body) as Map<String, dynamic>;
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  Future<void> _createRoom() async {
+    try {
+      final res = await _httpJson('POST', '/api/rooms');
+      await _join((res['code'] as String).toUpperCase());
+    } catch (e) {
+      _st('No se pudo crear la sala: $e');
+    }
+  }
+
+  Future<void> _join(String room) async {
+    room = room.trim().toUpperCase();
+    if (room.length < 4) { _st('Escribe el código.'); return; }
+    setState(() => code = room);
+    _st(widget.host
+        ? 'Sala $room creada. Comparte el código o el QR; esperando al otro dispositivo…'
+        : 'Entrando en la sala $room…');
+    try {
+      final wsBase = workerUrl.replaceFirst('https://', 'wss://').replaceFirst('http://', 'ws://');
+      _ws = await WebSocket.connect('$wsBase/api/rooms/$room/ws?cid=${_randomId()}');
+      _ws!.listen(_onSignal, onError: (Object e) => _st('Señalización: $e'));
+      _ping = Timer.periodic(const Duration(seconds: 25), (_) {
+        try { _ws?.add(jsonEncode({'type': 'ping'})); } catch (_) {}
+      });
+    } catch (e) {
+      _st('No se pudo entrar: $e');
+    }
+  }
+
+  void _signal(Map<String, dynamic> m) {
+    try { _ws?.add(jsonEncode(m)); } catch (_) {}
+  }
+
+  Future<RTCPeerConnection> _ensurePc() async {
+    if (_pc != null) return _pc!;
+    List<dynamic> ice = [
+      {'urls': ['stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302']}
+    ];
+    try {
+      final res = await _httpJson('GET', '/api/ice');
+      if (res['iceServers'] is List) ice = res['iceServers'] as List;
+    } catch (_) {}
+    final pc = await createPeerConnection({'iceServers': ice, 'sdpSemantics': 'unified-plan'});
+    pc.onIceCandidate = (c) {
+      if (c.candidate == null || c.candidate!.isEmpty) return;
+      _signal({'type': 'ice', 'candidate': {'candidate': c.candidate, 'sdpMid': c.sdpMid, 'sdpMLineIndex': c.sdpMLineIndex}});
+    };
+    pc.onDataChannel = _setup;
+    pc.onConnectionState = (s) {
+      if (s == RTCPeerConnectionState.RTCPeerConnectionStateFailed) {
+        _st('La conexión falló: la red bloquea el directo y el relay no respondió. Prueba en la misma WiFi.');
+      }
+    };
+    _pc = pc;
+    return pc;
+  }
+
+  Future<void> _detectRoute() async {
+    try {
+      final stats = await _pc!.getStats();
+      var relay = false;
+      for (final r in stats) {
+        final v = r.values;
+        if ('${v['candidateType']}' == 'relay') relay = true;
+      }
+      route = relay
+          ? 'Ruta: relay TURN de tu Cloudflare (la red bloqueaba el directo)'
+          : 'Ruta: directa entre dispositivos';
+    } catch (_) {
+      route = 'Ruta: WebRTC (directa o relay según la red)';
+    }
+    if (mounted) setState(() {});
+  }
+
+  void _setup(RTCDataChannel ch) {
+    _dc = ch;
+    ch.onDataChannelState = (s) {
+      final open = s == RTCDataChannelState.RTCDataChannelOpen;
+      if (mounted) setState(() => connected = open);
+      if (open) {
+        _detectRoute();
+        if (widget.host) {
+          _st('¡Conectados! El otro dispositivo ya puede explorar tus carpetas compartidas.');
+        } else {
+          _st('¡Conectados!');
+          _send({'t': 'explore-pin', 'pin': pinCtrl.text.trim()});
+        }
+      }
+    };
+    ch.onMessage = _onMsg;
+  }
+
+  Future<void> _onSignal(dynamic data) async {
+    Map<String, dynamic> msg;
+    try { msg = jsonDecode(data as String) as Map<String, dynamic>; } catch (_) { return; }
+    switch (msg['type']) {
+      case 'peer-joined':
+        if (connected) return;
+        final pc = await _ensurePc();
+        final ch = await pc.createDataChannel('explorar', RTCDataChannelInit()..ordered = true);
+        _setup(ch);
+        final offer = await pc.createOffer();
+        await pc.setLocalDescription(offer);
+        _signal({'type': 'offer', 'sdp': {'type': offer.type, 'sdp': offer.sdp}});
+        break;
+      case 'offer':
+        final pc = await _ensurePc();
+        final sdp = msg['sdp'] as Map<String, dynamic>;
+        await pc.setRemoteDescription(RTCSessionDescription(sdp['sdp'] as String?, sdp['type'] as String?));
+        _remoteSet = true;
+        await _flushIce();
+        final answer = await pc.createAnswer();
+        await pc.setLocalDescription(answer);
+        _signal({'type': 'answer', 'sdp': {'type': answer.type, 'sdp': answer.sdp}});
+        break;
+      case 'answer':
+        final pc = await _ensurePc();
+        final sdp = msg['sdp'] as Map<String, dynamic>;
+        await pc.setRemoteDescription(RTCSessionDescription(sdp['sdp'] as String?, sdp['type'] as String?));
+        _remoteSet = true;
+        await _flushIce();
+        break;
+      case 'ice':
+        final c = msg['candidate'] as Map<String, dynamic>?;
+        if (c == null) return;
+        final cand = RTCIceCandidate(c['candidate'] as String?, c['sdpMid'] as String?, (c['sdpMLineIndex'] as num?)?.toInt());
+        if (_pc == null || !_remoteSet) { _pendingIce.add(cand); }
+        else { try { await _pc!.addCandidate(cand); } catch (_) {} }
+        break;
+      case 'peer-left':
+        if (!connected) _st('El otro dispositivo ha salido.');
+        break;
+    }
+  }
+
+  Future<void> _flushIce() async {
+    for (final c in _pendingIce) {
+      try { await _pc!.addCandidate(c); } catch (_) {}
+    }
+    _pendingIce.clear();
+  }
+
+  void _send(Map<String, dynamic> m) {
+    try { _dc?.send(RTCDataChannelMessage(jsonEncode(m))); } catch (_) {}
+  }
+
+  String? _confined(int idx, String relPath) {
+    if (idx < 0 || idx >= node.sharedFolders.length) return null;
+    if (relPath.split('/').contains('..')) return null;
+    final root = node.sharedFolders[idx];
+    final target = relPath.isEmpty ? root : '$root/$relPath';
+    return target.startsWith(root) ? target : null;
+  }
+
+  Future<void> _hostList(int idx, String relPath) async {
+    if (idx < 0) {
+      _send({'t': 'explore-entries', 'write': node.exploreWrite, 'entries': [
+        for (var i = 0; i < node.sharedFolders.length; i++)
+          {'name': _base(node.sharedFolders[i]), 'dir': true, 'root': i, 'size': 0}
+      ]});
+      return;
+    }
+    final target = _confined(idx, relPath);
+    if (target == null) { _send({'t': 'explore-error', 'msg': 'Ruta no permitida'}); return; }
+    final out = <Map<String, dynamic>>[];
+    try {
+      await for (final e in Directory(target).list(followLinks: false)) {
+        final name = _base(e.path);
+        if (name.startsWith('.')) continue;
+        var size = 0;
+        if (e is File) { try { size = await e.length(); } catch (_) {} }
+        out.add({'name': name, 'dir': e is Directory, 'size': size});
+      }
+    } catch (e) {
+      _send({'t': 'explore-error', 'msg': '$e'});
+      return;
+    }
+    out.sort((a, b) {
+      if (a['dir'] != b['dir']) return a['dir'] == true ? -1 : 1;
+      return '${a['name']}'.toLowerCase().compareTo('${b['name']}'.toLowerCase());
+    });
+    _send({'t': 'explore-entries', 'write': node.exploreWrite, 'entries': out});
+  }
+
+  Future<void> _sendFile(String path) async {
+    final file = File(path);
+    final total = await file.length();
+    _acked = 0;
+    _readyWait = Completer<void>();
+    _send({'t': 'file-meta', 'name': _base(path), 'size': total});
+    try {
+      await _readyWait!.future.timeout(const Duration(seconds: 60));
+      final raf = await file.open();
+      var sent = 0;
+      while (sent < total) {
+        while (sent - _acked > 4 * 1024 * 1024 && connected) {
+          await Future<void>.delayed(const Duration(milliseconds: 30));
+        }
+        if (!connected) break;
+        final n = min(64 * 1024, total - sent);
+        final buf = Uint8List(n);
+        final read = await raf.readInto(buf);
+        if (read <= 0) break;
+        _dc!.send(RTCDataChannelMessage.fromBinary(read == n ? buf : Uint8List.sublistView(buf, 0, read)));
+        sent += read;
+      }
+      await raf.close();
+      _send({'t': 'file-done'});
+    } catch (_) {}
+  }
+
+  Future<void> _onMsg(RTCDataChannelMessage message) async {
+    if (message.isBinary) {
+      _sink?.add(message.binary);
+      _recvDone += message.binary.length;
+      if (_recvDone - _acked > 512 * 1024 || _recvDone >= _recvTotal) {
+        _acked = _recvDone;
+        _send({'t': 'ack', 'received': _recvDone});
+      }
+      if (mounted) setState(() {});
+      return;
+    }
+    Map<String, dynamic> msg;
+    try { msg = jsonDecode(message.text) as Map<String, dynamic>; } catch (_) { return; }
+    switch (msg['t']) {
+      case 'explore-pin': // anfitrión valida
+        pinOk = node.explorePin.isEmpty || '${msg['pin'] ?? ''}' == node.explorePin;
+        _send({'t': 'explore-pin-result', 'ok': pinOk});
+        if (pinOk) await _hostList(-1, '');
+        break;
+      case 'explore-pin-result':
+        if (msg['ok'] == true) { _st('PIN correcto. Explorando…'); }
+        else { _st('PIN incorrecto. Escríbelo y vuelve a conectar.'); }
+        break;
+      case 'explore-list':
+        if (!pinOk) return;
+        await _hostList((msg['root'] as num?)?.toInt() ?? -1, '${msg['rel'] ?? ''}');
+        break;
+      case 'explore-entries':
+        setState(() {
+          remoteWrite = msg['write'] == true;
+          entries = (msg['entries'] as List? ?? []).map((e) => Map<String, dynamic>.from(e as Map)).toList();
+        });
+        break;
+      case 'explore-error':
+        _st('Error: ${msg['msg']}');
+        break;
+      case 'explore-get':
+        if (!pinOk) return;
+        final target = _confined((msg['root'] as num?)?.toInt() ?? -1, '${msg['rel'] ?? ''}');
+        if (target != null && await File(target).exists()) await _sendFile(target);
+        break;
+      case 'explore-delete':
+        if (!pinOk || !node.exploreWrite) return;
+        final target = _confined((msg['root'] as num?)?.toInt() ?? -1, '${msg['rel'] ?? ''}');
+        if (target != null && '${msg['rel']}'.isNotEmpty) {
+          try { await deleteEntity(target); } catch (_) {}
+          await _hostList((msg['root'] as num).toInt(), '${msg['parent'] ?? ''}');
+        }
+        break;
+      case 'explore-put':
+        if (!pinOk || !node.exploreWrite) return;
+        _putDir = _confined((msg['root'] as num?)?.toInt() ?? -1, '${msg['rel'] ?? ''}');
+        break;
+      case 'file-meta':
+        _recvName = _base('${msg['name'] ?? 'archivo'}');
+        _recvTotal = (msg['size'] as num?)?.toInt() ?? 0;
+        _recvDone = 0;
+        _acked = 0;
+        final dir = widget.host && _putDir != null ? _putDir! : kDownloadsDir;
+        final dest = await _uniqueDest(dir, _recvName!);
+        _sink = File(dest).openWrite();
+        _st('Recibiendo $_recvName…');
+        _send({'t': 'ready'});
+        break;
+      case 'ready':
+        if (_readyWait != null && !_readyWait!.isCompleted) _readyWait!.complete();
+        break;
+      case 'ack':
+        final r = (msg['received'] as num?)?.toInt() ?? 0;
+        if (r > _acked) _acked = r;
+        break;
+      case 'file-done':
+        await _sink?.flush();
+        await _sink?.close();
+        _sink = null;
+        _putDir = null;
+        _st(widget.host ? 'Archivo recibido en la carpeta compartida.' : 'Descargado $_recvName en Descargas/MauriExplorerAr');
+        if (!widget.host) _send({'t': 'explore-list', 'root': rootIdx, 'rel': rel});
+        break;
+    }
+  }
+
+  void _guestOpen(Map<String, dynamic> e) {
+    if (rootIdx < 0) {
+      setState(() { rootIdx = (e['root'] as num).toInt(); rel = ''; });
+      _send({'t': 'explore-list', 'root': rootIdx, 'rel': ''});
+      return;
+    }
+    final childRel = rel.isEmpty ? '${e['name']}' : '$rel/${e['name']}';
+    if (e['dir'] == true) {
+      setState(() => rel = childRel);
+      _send({'t': 'explore-list', 'root': rootIdx, 'rel': childRel});
+    } else {
+      _send({'t': 'explore-get', 'root': rootIdx, 'rel': childRel});
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: Text(widget.host ? 'Compartir por internet' : 'Explorar por internet')),
+      body: ListView(padding: const EdgeInsets.all(16), children: [
+        Text(status, style: const TextStyle(fontWeight: FontWeight.w700)),
+        if (route.isNotEmpty) Text(route, style: const TextStyle(color: kCyan)),
+        const SizedBox(height: 12),
+        if (widget.host) ...[
+          if (code != null) ...[
+            Text('Código: $code', style: const TextStyle(fontSize: 30, fontWeight: FontWeight.w900, color: kCyan)),
+            const SizedBox(height: 10),
+            Center(child: Container(color: Colors.white, padding: const EdgeInsets.all(10),
+                child: QrImageView(data: code!, size: 180))),
+            const SizedBox(height: 10),
+          ],
+          Text(node.sharedFolders.isEmpty
+              ? 'Ojo: no tienes carpetas compartidas; el otro dispositivo no verá nada. Añádelas en «Servidor para explorar».'
+              : 'Solo se podrán explorar estas carpetas: ${node.sharedFolders.map(_base).join(', ')}'
+                  '${node.exploreWrite ? ' (con escritura)' : ' (solo lectura)'}'
+                  '${node.explorePin.isEmpty ? '' : ' · con PIN'}'),
+        ] else ...[
+          TextField(controller: codeCtrl, textCapitalization: TextCapitalization.characters,
+              decoration: const InputDecoration(labelText: 'Código de la sala', border: OutlineInputBorder())),
+          const SizedBox(height: 10),
+          TextField(controller: pinCtrl, keyboardType: TextInputType.number,
+              decoration: const InputDecoration(labelText: 'PIN (si el anfitrión puso uno)', border: OutlineInputBorder())),
+          const SizedBox(height: 10),
+          FilledButton.icon(icon: const Icon(Icons.login), label: const Text('Conectar'),
+              onPressed: () => _join(codeCtrl.text)),
+          if (connected && rootIdx >= 0)
+            TextButton.icon(icon: const Icon(Icons.arrow_upward), label: const Text('Subir'),
+                onPressed: () {
+                  if (rel.isEmpty) {
+                    setState(() => rootIdx = -1);
+                    _send({'t': 'explore-list', 'root': -1, 'rel': ''});
+                  } else {
+                    final parent = rel.contains('/') ? rel.substring(0, rel.lastIndexOf('/')) : '';
+                    setState(() => rel = parent);
+                    _send({'t': 'explore-list', 'root': rootIdx, 'rel': parent});
+                  }
+                }),
+          for (final e in entries)
+            ListTile(
+              leading: Icon(e['dir'] == true ? Icons.folder : Icons.insert_drive_file,
+                  color: e['dir'] == true ? kFolder : kCyan, size: 36),
+              title: Text('${e['name']}'),
+              subtitle: Text(e['dir'] == true ? 'Carpeta' : fmtSize((e['size'] as num?)?.toInt() ?? 0)),
+              trailing: remoteWrite && rootIdx >= 0
+                  ? IconButton(icon: const Icon(Icons.delete), onPressed: () {
+                      final childRel = rel.isEmpty ? '${e['name']}' : '$rel/${e['name']}';
+                      _send({'t': 'explore-delete', 'root': rootIdx, 'rel': childRel, 'parent': rel});
+                    })
+                  : null,
+              onTap: () => _guestOpen(e),
+            ),
+          if (connected && remoteWrite && rootIdx >= 0)
+            FilledButton.icon(icon: const Icon(Icons.upload), label: const Text('Subir archivo aquí'),
+                onPressed: () async {
+                  final files = await pickFiles(context);
+                  for (final f in files) {
+                    _send({'t': 'explore-put', 'root': rootIdx, 'rel': rel});
+                    await _sendFile(f);
+                  }
+                }),
+        ],
       ]),
     );
   }
