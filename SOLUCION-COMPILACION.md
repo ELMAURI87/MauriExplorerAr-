@@ -162,3 +162,9 @@ versión encima de la anterior sin desinstalar y sin perder datos.
   descarga al tocar, foco D-pad visible) en explorador, búsqueda y
   compartir; bottomSheet/popupMenu/listTileTheme globales a juego.
   Misma firma estable de siempre.
+
+## v2.0.7 (2026-12-12) — Recientes en Local
+- Tarjeta «Recientes» también en la pestaña LOCAL (junto a
+  Almacenamiento/Descargas/SD-USB/Papelera), abriendo los últimos
+  archivos reales vía MediaStore (kind 'recent'), igual que en
+  BIBLIOTECA. Misma firma estable de siempre.

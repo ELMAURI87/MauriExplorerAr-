@@ -398,14 +398,18 @@ class _HomeScreenState extends State<HomeScreen> {
 
   // ── LOCAL ────────────────────────────────────────────────────────────────
   // Solo almacenamiento real (v2.0.1, pedido de Mauricio: «En local debes
-  // quitar los accesos a biblioteca»). Imágenes/Audio/Vídeos/Documentos/
-  // Comprimidos/Recientes/Aplicaciones viven solo en BIBLIOTECA.
+  // quitar los accesos a biblioteca») más Recientes (v2.0.7, pedido
+  // expreso: «Agrega también la tarjeta de reciente en local»), que abre
+  // los últimos archivos reales vía MediaStore (kind 'recent'), igual
+  // que en BIBLIOTECA. El resto de categorías vive solo en BIBLIOTECA.
   Widget _localTab(bool isTv) {
     final hasExternal = _vols.length > 1;
     final big = <_Category>[
       const _Category('Almacenamiento', 'Memoria interna', Icons.storage, kCyan, _root),
       const _Category(
           'Descargas', 'Carpeta Download', Icons.download, kBlue, '$_root/Download'),
+      const _Category.lib(
+          'Recientes', 'Últimos archivos', Icons.history, kViolet, 'recent'),
       _Category(
           'SD / USB',
           hasExternal ? 'Unidad externa' : 'Sin unidad externa',
