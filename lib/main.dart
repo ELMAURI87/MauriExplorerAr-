@@ -9,6 +9,7 @@ import 'ui/explorer.dart';
 import 'ui/network.dart';
 import 'ui/search.dart';
 import 'ui/browser.dart';
+import 'ui/duplicates.dart';
 
 // MauriExplorerAr · Home "explorador oscuro eléctrico"
 // By Mauricio Flores
@@ -118,6 +119,43 @@ class _HomeScreenState extends State<HomeScreen> {
     if (!mounted) return;
     _open(_Category(
         'Papelera', 'Archivos eliminados', Icons.delete, kRed, kTrashDir));
+  }
+
+  // ── LIMPIAR: menú con la limpieza de siempre y el buscador de duplicados.
+  Future<void> _cleanMenu() async {
+    final v = await showDialog<String>(
+      context: context,
+      builder: (c) => AlertDialog(
+        icon: const OrbIcon3D(icon: Icons.cleaning_services, color: kCyan, size: 56),
+        title: const Text('LIMPIAR'),
+        content: Column(mainAxisSize: MainAxisSize.min, children: [
+          ListTile(
+            leading: const Icon(Icons.cleaning_services, color: kCyan),
+            title: const Text('Limpiar papelera y caché'),
+            subtitle: const Text('Vacía la papelera y la caché de la app'),
+            onTap: () => Navigator.pop(c, 'clean'),
+          ),
+          ListTile(
+            leading: const Icon(Icons.content_copy, color: kGold),
+            title: const Text('Buscar duplicados'),
+            subtitle: const Text(
+                'Encuentra archivos repetidos en todo el almacenamiento y libera espacio'),
+            onTap: () => Navigator.pop(c, 'dup'),
+          ),
+        ]),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(c), child: const Text('Cancelar')),
+        ],
+      ),
+    );
+    if (!mounted) return;
+    if (v == 'clean') {
+      _clean();
+    } else if (v == 'dup') {
+      Navigator.push(
+          context, MaterialPageRoute(builder: (_) => const DuplicatesScreen()));
+    }
   }
 
   // ── LIMPIAR: vacía papelera + caché propia, con confirmación y tamaño real.
@@ -496,7 +534,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   ElectricTap(
                     borderRadius: 14,
                     sparkColor: kGreen,
-                    onTap: _clean,
+                    onTap: _cleanMenu,
                     builder: (_, focused) => Container(
                       padding:
                           const EdgeInsets.symmetric(horizontal: 22, vertical: 12),

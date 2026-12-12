@@ -328,3 +328,15 @@ versión encima de la anterior sin desinstalar y sin perder datos.
   Si Mauricio cambia el orden a mano (menú ⋮), su elección se guarda
   en Store (`sortMode`/`sortAsc`) y se respeta en todas las carpetas
   y al reabrir la app.
+- LIMPIAR gana «Buscar duplicados» (lib/ui/duplicates.dart, dep
+  crypto): menú LIMPIAR con Limpiar papelera/caché (lo de siempre) y
+  Buscar duplicados. Detección fiable en isolate con progreso y
+  cancelación: tamaño -> hash rápido cabecera+cola -> SHA-256
+  completo; raíces Interno + SD/USB sin solapar, salta Papelera,
+  .MauriExplorerAr y Android/data|obb; archivos vacíos excluidos.
+  Grupos ordenados por espacio liberable; selección por fecha
+  (conservar más reciente / más antiguo) o individual por casilla,
+  con chip Más reciente/Más antiguo y abrir carpeta. Borrado a
+  Papelera (trashEntity + Favorites.remap) o definitivo
+  (deleteEntity + Favorites.removeAll), con confirmación (resumen
+  de espacio, aviso si un grupo pierde todas sus copias) y progreso.
