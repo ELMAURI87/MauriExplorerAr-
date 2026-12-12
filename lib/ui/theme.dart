@@ -108,8 +108,6 @@ ThemeData mauriTheme() => ThemeData.dark(useMaterial3: true).copyWith(
         subtitleTextStyle:
             TextStyle(color: Colors.white.withOpacity(.68), fontSize: 13.5),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        focusColor: kCyan.withOpacity(.28),
-        hoverColor: kCyan.withOpacity(.14),
         selectedTileColor: kCyan.withOpacity(.18),
       ),
       dividerColor: kCyan.withOpacity(.18),
