@@ -913,7 +913,7 @@ class LocalNode {
     buf.write('<ul>');
     for (final e in entries) {
       final name = _base(e.path);
-      final href = '/explore/$idx${rel.isEmpty ? '' : '/$rel'}/${Uri.encodeComponent(name)}';
+      final href = '/explore/${seg[1]}${rel.isEmpty ? '' : '/$rel'}/${Uri.encodeComponent(name)}';
       buf.write('<li>${e is Directory ? '📁' : '📄'} '
           '<a href="$href">${_esc(name)}</a>');
       if (exploreWrite) {
@@ -1172,10 +1172,10 @@ Widget _transferTile(Transfer t, VoidCallback refresh) {
 /// Selector de archivos propio (multiselección, apto para TV).
 Future<List<String>> pickFiles(BuildContext context,
     {String? initial}) async {
-    initial ??= kStorageRoot;
+  final start = initial ?? kStorageRoot;
   final result = await Navigator.push<List<String>>(
     context,
-    MaterialPageRoute(builder: (_) => _FilePickerScreen(initial: initial)),
+    MaterialPageRoute(builder: (_) => _FilePickerScreen(initial: start)),
   );
   return result ?? [];
 }
@@ -1641,7 +1641,6 @@ class _LocalPasaState extends State<LocalPasaScreen> {
             style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
         const TransferHistory(),
       ]),
-      ),
     );
   }
 }
@@ -2420,6 +2419,7 @@ class _InternetPasaState extends State<InternetPasaScreen> {
             style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
         const TransferHistory(),
       ]),
+      ),
     );
   }
 }

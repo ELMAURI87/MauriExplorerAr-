@@ -655,7 +655,7 @@ padding:13px 16px;margin:8px 0;color:#fff;text-decoration:none}
                   Navigator.push(
                       context,
                       MaterialPageRoute(
-                          builder: (_) => const ExplorerScreen(
+                          builder: (_) => ExplorerScreen(
                               title: 'Descargas/MauriExplorerAr',
                               path: kDownloadsDir)));
                 },

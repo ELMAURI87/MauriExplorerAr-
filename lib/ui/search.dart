@@ -752,7 +752,7 @@ class _SearchState extends State<SearchScreen> {
                           (v) => dateFilter = v),
                       chips<String>(
                           'Ubicación',
-                          const [
+                          [
                             ('', 'Todas'),
                             ('$kStorageRoot/Download', 'Descargas'),
                             ('$kStorageRoot/DCIM', 'DCIM / Cámara'),
