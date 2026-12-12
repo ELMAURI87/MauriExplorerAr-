@@ -99,6 +99,9 @@ class _BrowserState extends State<BrowserScreen> {
   final List<_Download> downloads = [];
   final ValueNotifier<int> _dlTick = ValueNotifier(0);
   Future<void> _saveChain = Future.value();
+  // Sesión restaurada: pestañas guardadas de la visita anterior.
+  List<Map<String, dynamic>> _savedTabs = [];
+  int _savedCurrent = 0;
 
   _Tab get tab => tabs[current];
   bool get _isFav => favs.any((f) => f['url'] == tab.url);
@@ -114,6 +117,20 @@ class _BrowserState extends State<BrowserScreen> {
     // antes la página de inicio nacía sin favoritos.
     await _loadStore();
     if (!mounted) return;
+    // Restaurar las pestañas de la sesión anterior: salir al menú
+    // principal (o cerrar la app) no pierde lo navegado.
+    if (_savedTabs.isNotEmpty) {
+      for (final m in _savedTabs.take(10)) {
+        final u = '${m['url'] ?? ''}';
+        _newTab(url: u.startsWith('http') ? u : null);
+      }
+      setState(() => current = _savedCurrent.clamp(0, tabs.length - 1));
+      _syncUrlBar();
+      if (widget.initialUrl != null && widget.initialUrl!.isNotEmpty) {
+        _newTab(url: widget.initialUrl, switchTo: true);
+      }
+      return;
+    }
     _newTab(url: widget.initialUrl, switchTo: true);
   }
 
@@ -126,6 +143,7 @@ class _BrowserState extends State<BrowserScreen> {
         d.client?.close(force: true);
       }
     }
+    _saveStore(); // guardar la sesión de pestañas para la próxima visita
     urlCtrl.dispose();
     urlFocus.dispose();
     super.dispose();
@@ -141,6 +159,14 @@ class _BrowserState extends State<BrowserScreen> {
       history = ((store['browserHistory'] as List?) ?? [])
           .cast<Map<String, dynamic>>()
           .toList();
+      // Sesión de pestañas de la visita anterior (para restaurarla).
+      final session =
+          (store['browserSession'] as Map?)?.cast<String, dynamic>() ?? {};
+      _savedTabs = ((session['tabs'] as List?) ?? [])
+          .cast<Map<String, dynamic>>()
+          .toList();
+      _savedCurrent = (session['current'] as num?)?.toInt() ?? 0;
+      desktopMode = session['desktop'] == true;
       // Descargas anteriores guardadas (antes se escribían y nunca se leían).
       final saved = ((store['browserDownloads'] as List?) ?? [])
           .cast<Map<String, dynamic>>();
@@ -160,6 +186,14 @@ class _BrowserState extends State<BrowserScreen> {
       final store = await Store.load();
       store['browserFavs'] = favs;
       store['browserHistory'] = history.take(200).toList();
+      // Sesión: pestañas abiertas para restaurarlas al volver a entrar.
+      store['browserSession'] = {
+        'tabs': [
+          for (final t in tabs) {'url': t.url, 'title': t.title}
+        ],
+        'current': current,
+        'desktop': desktopMode,
+      };
       await Store.save(store);
     });
     return _saveChain;
@@ -346,6 +380,7 @@ padding:13px 16px;margin:8px 0;color:#fff;text-decoration:none}
       t.controller.loadHtmlString(_startPageHtml());
     }
     if (switchTo) _syncUrlBar();
+    _saveStore();
   }
 
   void _closeTab(int index) {
@@ -356,6 +391,7 @@ padding:13px 16px;margin:8px 0;color:#fff;text-decoration:none}
         tabs[0].title = 'Inicio';
       });
       _syncUrlBar();
+      _saveStore();
       return;
     }
     setState(() {
@@ -364,6 +400,7 @@ padding:13px 16px;margin:8px 0;color:#fff;text-decoration:none}
       if (current >= tabs.length) current = tabs.length - 1;
     });
     _syncUrlBar();
+    _saveStore();
   }
 
   void _syncUrlBar() {
@@ -396,6 +433,36 @@ padding:13px 16px;margin:8px 0;color:#fff;text-decoration:none}
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(m)));
     }
+  }
+
+  /// Salir directamente al menú principal de MauriExplorerAr, sin
+  /// deshacer el historial página a página con la flecha atrás.
+  /// Las pestañas quedan guardadas (sesión) y se restauran al volver
+  /// a entrar en el navegador. Si hay descargas en curso se avisa,
+  /// porque al salir se cancelan.
+  Future<void> _goHome() async {
+    final active = downloads.where((d) => !d.finished).length;
+    if (active > 0) {
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (c) => AlertDialog(
+          title: const Text('Descargas en curso'),
+          content: Text('Hay $active descarga(s) en curso. Si sales al '
+              'menú principal se cancelarán. ¿Salir de todas formas?'),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(c, false),
+                child: const Text('Seguir aquí')),
+            FilledButton(
+                onPressed: () => Navigator.pop(c, true),
+                child: const Text('Salir')),
+          ],
+        ),
+      );
+      if (ok != true || !mounted) return;
+    }
+    await _saveStore();
+    if (mounted) Navigator.of(context).popUntil((r) => r.isFirst);
   }
 
   String _sanitizeName(String name) {
@@ -745,6 +812,32 @@ padding:13px 16px;margin:8px 0;color:#fff;text-decoration:none}
       },
       child: Scaffold(
       appBar: AppBar(
+        // Botón siempre visible para volver directamente al menú
+        // principal de la app (antes solo se salía deshaciendo el
+        // historial página a página). Con foco D-pad en TV.
+        leadingWidth: 172,
+        leading: Padding(
+          padding: const EdgeInsets.only(left: 8, top: 7, bottom: 7),
+          child: ElectricTap(
+            borderRadius: 14,
+            onTap: _goHome,
+            builder: (_, focused) => Container(
+              decoration: card3d(focused: focused, radius: 14),
+              padding: const EdgeInsets.symmetric(horizontal: 10),
+              child: Row(mainAxisSize: MainAxisSize.min, children: [
+                Icon(Icons.home, size: 20, color: focused ? kGold : kCyan),
+                const SizedBox(width: 6),
+                const Flexible(
+                  child: Text('Menú principal',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                          fontWeight: FontWeight.bold, fontSize: 13.5)),
+                ),
+              ]),
+            ),
+          ),
+        ),
         title: const Text('Navegador'),
         actions: [
           IconButton(
@@ -785,6 +878,7 @@ padding:13px 16px;margin:8px 0;color:#fff;text-decoration:none}
                         .setUserAgent(desktopMode ? _kDesktopUa : null);
                   }
                   tab.controller.reload();
+                  _saveStore();
                   _msg(desktopMode
                       ? 'Modo escritorio activado'
                       : 'Modo móvil activado');
@@ -796,6 +890,9 @@ padding:13px 16px;margin:8px 0;color:#fff;text-decoration:none}
                     tab.title = 'Inicio';
                   });
                   _syncUrlBar();
+                  break;
+                case 'exit':
+                  _goHome();
                   break;
               }
             },
@@ -816,7 +913,11 @@ padding:13px 16px;margin:8px 0;color:#fff;text-decoration:none}
                   value: 'desktop',
                   child: Text(desktopMode ? 'Modo móvil' : 'Modo escritorio')),
               const PopupMenuItem(
-                  value: 'home', child: Text('Página de inicio')),
+                  value: 'home',
+                  child: Text('Página de inicio del navegador')),
+              const PopupMenuItem(
+                  value: 'exit',
+                  child: Text('Menú principal de la app')),
             ],
           ),
         ],
@@ -841,6 +942,7 @@ padding:13px 16px;margin:8px 0;color:#fff;text-decoration:none}
                       onTap: () {
                         setState(() => current = i);
                         _syncUrlBar();
+                        _saveStore();
                       },
                       child: Container(
                         constraints: const BoxConstraints(maxWidth: 190),

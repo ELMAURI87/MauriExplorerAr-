@@ -305,3 +305,19 @@ versión encima de la anterior sin desinstalar y sin perder datos.
   restablecer, mandar a la Papelera y restaurar (remap con estado
   fresco en explorador y búsqueda); al vaciar la Papelera o eliminar
   definitivo se quita. Misma firma estable de siempre.
+
+## v2.0.16 (2026-12-12) — botón Menú principal en el navegador
+- Petición de Mauricio: tras navegar por muchas páginas, para volver
+  al menú principal había que pulsar atrás página a página. Ahora el
+  navegador lleva un botón «Menú principal» siempre visible en la
+  barra superior (ElectricTap + card3d, foco D-pad en TV) que sale
+  directamente a la pantalla principal (popUntil primera ruta).
+  También en el menú ⋮ («Menú principal de la app»); la opción
+  anterior pasa a llamarse «Página de inicio del navegador».
+- Las pestañas se conservan: sesión (URLs, pestaña actual y modo
+  escritorio) guardada en Store (`browserSession`) al cambiar de
+  pestaña, abrir/cerrar, cargar página y salir; al reentrar en el
+  navegador se restauran las pestañas (máx. 10). La flecha atrás
+  sigue deshaciendo el historial web como antes.
+- Si hay descargas en curso, el botón avisa antes de salir (al salir
+  se cancelan) con «Seguir aquí» / «Salir». Misma firma estable.
