@@ -48,12 +48,25 @@ por API no siempre disparan: lanzar manual tras subir.
 8. Actualizar el espacio MauriExplorer (slug `mauriexplorer`) y guardar copia
    del proyecto.
 
-## Firma estable
-Desde v2.0.0 firma propia del proyecto: `android/app/mauriexplorer.jks`
-(alias mauriexplorer) configurada en `android/app/build.gradle.kts` para
-debug y release. La v1.0.0 salió con firma debug del runner, así que v2.0.0
-exige desinstalar la v1 una sola vez; desde v2 todas se instalan encima
-conservando datos. No cambiar el keystore.
+## Firma estable — REGLA OBLIGATORIA (pedida por Mauricio 2026-12-12)
+La firma debe ser SIEMPRE la misma en cada compilación, para instalar cada
+versión encima de la anterior sin desinstalar y sin perder datos.
+- Keystore propio del proyecto: `android/app/mauriexplorer.jks`
+  (alias mauriexplorer, CN=Mauricio Flores, válido hasta 2054), guardado
+  EN EL REPO y en local. Huella SHA-256 del certificado:
+  `7d4e38668d785c4283e0931a1bb376a75b3a2386d8bd95a7a6e46210e1378ac7`.
+- `android/app/build.gradle.kts` lo usa en debug Y release
+  (`signingConfigs.mauri`). Nunca usar la firma debug del runner de
+  GitHub Actions: cambia en cada máquina y obliga a desinstalar.
+- El workflow lleva un paso guardián antes de compilar: si falta el
+  keystore o el gradle no lo referencia, el build FALLA en vez de salir
+  con otra firma.
+- Al verificar cada APK: `apksigner verify --print-certs` debe dar
+  CN=Mauricio Flores y la huella de arriba. Si difiere, no entregar.
+- No regenerar ni sustituir el keystore jamás; si se perdiera, habría
+  que desinstalar una vez más. La v1.0.0 salió con firma del runner, así
+  que el salto v1 → v2 exigió desinstalar una sola vez; desde v2.0.0
+  todas comparten esta firma y se instalan encima conservando datos.
 
 ## Problemas ya resueltos (no repetir)
 - Repo creado con guión final `MauriExplorerAr-`: buscarlo sin guión da 404.

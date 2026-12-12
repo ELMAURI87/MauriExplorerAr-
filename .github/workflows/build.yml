@@ -9,6 +9,11 @@ jobs:
         with: {distribution: temurin, java-version: '17'}
       - uses: subosito/flutter-action@v2
         with: {channel: stable}
+      - name: Firma estable obligatoria (nunca firma del runner)
+        run: |
+          test -f android/app/mauriexplorer.jks || { echo "FALTA el keystore propio: no compilar"; exit 1; }
+          grep -q 'mauriexplorer.jks' android/app/build.gradle.kts || { echo "build.gradle.kts no usa el keystore propio"; exit 1; }
+          keytool -list -keystore android/app/mauriexplorer.jks -storepass mauriexplorer -alias mauriexplorer
       - run: flutter pub get
       - run: flutter build apk --debug --split-per-abi
       - uses: actions/upload-artifact@v4
