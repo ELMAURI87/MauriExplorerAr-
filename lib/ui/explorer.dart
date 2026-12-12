@@ -219,7 +219,7 @@ class _ES extends State<ExplorerScreen> {
   }
   Widget _mi(BuildContext c, IconData i, String t, VoidCallback f)=>ElectricMenuItem(icon:i, label:t,
     color: t.startsWith('Eliminar')?kRed:(t=='Compartir'?kGold:kCyan),
-    onTap:(){ Navigator.pop(c); f(); });
+    onTap:() async { Navigator.pop(c); await Future<void>.delayed(const Duration(milliseconds:280)); f(); });
   void _msg(String m)=>ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text(m)));
   Future<void> _share(List<String> paths) async {
     await showModalBottomSheet(context:context, backgroundColor:Colors.transparent, isScrollControlled:true,

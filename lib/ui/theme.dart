@@ -962,16 +962,22 @@ class ElectricMenuSheet extends StatelessWidget {
                 ),
               ),
             ],
-            Flexible(
-              child: ListView(
-                shrinkWrap: true,
+            // Sin Flexible/ListView shrinkWrap: en una Column de tamaño
+            // mínimo eso dejaba la hoja vacía en el teléfono de Mauricio.
+            // Altura determinista y scroll solo si hace falta.
+            ConstrainedBox(
+              constraints: BoxConstraints(maxHeight: maxH - 110),
+              child: SingleChildScrollView(
                 padding: const EdgeInsets.fromLTRB(14, 12, 14, 16),
-                children: [
-                  for (var i = 0; i < children.length; i++) ...[
-                    if (i > 0) const SizedBox(height: 8),
-                    children[i],
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    for (var i = 0; i < children.length; i++) ...[
+                      if (i > 0) const SizedBox(height: 8),
+                      children[i],
+                    ],
                   ],
-                ],
+                ),
               ),
             ),
           ],

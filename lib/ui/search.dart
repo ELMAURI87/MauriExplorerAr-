@@ -453,8 +453,9 @@ class _SearchState extends State<SearchScreen> {
         icon: icon,
         label: title,
         color: title.startsWith('Eliminar') ? kRed : kCyan,
-        onTap: () {
+        onTap: () async {
           Navigator.pop(c);
+          await Future<void>.delayed(const Duration(milliseconds: 280));
           action();
         },
       );

@@ -204,3 +204,10 @@ versión encima de la anterior sin desinstalar y sin perder datos.
   de menú, que salía vacía y había que dar atrás). El menú completo
   sigue en el botón ⋮ de cada fila y también en cuadrícula.
   Misma firma estable de siempre.
+
+## v2.0.11 (2026-12-12) — hoja inferior vacía eliminada
+- La hoja de menú/compartir salía vacía tapando la lista (Flexible +
+  ListView shrinkWrap en Column mínima). ElectricMenuSheet ahora usa
+  ConstrainedBox + SingleChildScrollView + Column, altura determinista.
+- Al elegir una opción se espera a que la hoja se cierre antes de abrir
+  diálogo u otra hoja, para no dejar rutas vacías. Misma firma estable.
