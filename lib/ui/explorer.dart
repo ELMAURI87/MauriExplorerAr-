@@ -14,12 +14,15 @@ class ExplorerScreen extends StatefulWidget { final String title; final String p
 class _ES extends State<ExplorerScreen> {
   late String path; List<FileItem> items=[]; bool grid=false, hidden=false, asc=true, loading=true;
   SortMode sort=SortMode.name; String filter=''; final selected=<String>{};
-  List<String> clipboard=[]; bool cut=false; Set<String> favs={};
+  Set<String> favs={};
+  List<(String,String)> roots=const [('/storage/emulated/0','Interno')];
   String? error; String source='';
   bool get isLibrary => widget.libraryKind!=null;
   bool get isTrash => path==kTrashDir;
   @override void initState(){ super.initState(); path=widget.path;
-    if(isLibrary){ sort=SortMode.date; asc=false; } _load(); }
+    if(isLibrary){ sort=SortMode.date; asc=false; }
+    storageRoots().then((r){ if(mounted) setState(()=>roots=r); });
+    _load(); }
   Future<void> _load() async { if(mounted) setState(()=>loading=true);
     error=null;
     try { final store=await Store.load(); favs=((store['favs'] as List?)??[]).cast<String>().toSet(); } catch(_){}
@@ -140,8 +143,8 @@ class _ES extends State<ExplorerScreen> {
     await showModalBottomSheet(context:context, backgroundColor:Colors.transparent, isScrollControlled:true, builder:(c)=>ElectricMenuSheet(title:it.name, children:[
       _mi(c, Icons.open_in_new, 'Abrir', ()=>_open(it)),
       _mi(c, Icons.apps, 'Abrir con…', ()=>Native.openWith(it.path,'*/*')),
-      _mi(c, Icons.copy, 'Copiar', (){ clipboard=sel; cut=false; _msg('${sel.length} copiado(s)'); }),
-      _mi(c, Icons.content_cut, 'Mover (cortar)', (){ clipboard=sel; cut=true; _msg('Pega en la carpeta destino'); }),
+      _mi(c, Icons.copy, 'Copiar a…', ()=>_copyMove(sel, move:false)),
+      _mi(c, Icons.content_cut, 'Mover a…', ()=>_copyMove(sel, move:true)),
       _mi(c, Icons.drive_file_rename_outline, 'Renombrar', ()=>_rename(it)),
       _mi(c, Icons.delete, 'Eliminar (papelera)', () async { for(final p in sel) await trashEntity(p); selected.clear(); _msg('Movido a la Papelera'); _load(); }),
       _mi(c, Icons.star, favs.contains(it.path)?'Quitar de favoritos':'Favorito', () async {
@@ -158,6 +161,37 @@ class _ES extends State<ExplorerScreen> {
   // ── Barra de selección múltiple completa y visible (explorador y
   // BIBLIOTECA comparten esta pantalla): eliminar, copiar, mover,
   // compartir, comprimir, renombrar (si uno), propiedades y todo.
+  /// Copiar/Mover con selector de destino completo (raíces interno y
+  /// SD/USB, migas, subir, crear carpeta), igual que en búsqueda.
+  /// Antes se usaba un portapapeles local a la pantalla: al entrar en
+  /// una subcarpeta se perdía y no había forma de llegar a otra unidad.
+  Future<void> _copyMove(List<String> sel, {required bool move}) async {
+    final initial = isLibrary ? File(sel.first).parent.path : path;
+    final dest = await pickFolder(context,
+        initial: initial,
+        title: move ? 'Mover a…' : 'Copiar a…',
+        exclude: sel);
+    if (dest == null || !mounted) return;
+    var done = 0; var errors = 0;
+    await runWithProgress(context, title: move ? 'Moviendo…' : 'Copiando…',
+        task: (onProgress, isCancelled) async {
+      for (var i = 0; i < sel.length; i++) {
+        if (isCancelled()) return;
+        onProgress(i / sel.length, sel[i].split('/').last);
+        try {
+          move ? await moveEntity(sel[i], dest) : await copyEntity(sel[i], dest);
+          done++;
+        } catch (_) { errors++; }
+      }
+      onProgress(1, 'Listo');
+    });
+    selected.clear();
+    _msg('${move ? 'Movidos' : 'Copiados'} $done de ${sel.length} a $dest'
+        '${errors > 0 ? ' · $errors con error' : ''}');
+    _load();
+  }
+  void _goPath(String p){ path=p; _load(); }
+  void _goUp(){ if(canGoUp(path, roots)) _goPath(File(path).parent.path); }
   Future<void> _deleteSelected() async {
     final sel=selected.toList();
     final ok=await showDialog<bool>(context:context, builder:(c)=>AlertDialog(
@@ -202,10 +236,8 @@ class _ES extends State<ExplorerScreen> {
         SelAction(Icons.info,'Propiedades',_propsSelected),
       ] : [
         SelAction(Icons.delete,'Eliminar',_deleteSelected, color:kRed),
-        SelAction(Icons.copy,'Copiar',(){ clipboard=sel; cut=false;
-          _msg('${sel.length} copiado(s): entra en la carpeta destino y pulsa Pegar aquí'); setState((){}); }),
-        SelAction(Icons.content_cut,'Mover',(){ clipboard=sel; cut=true;
-          _msg('Entra en la carpeta destino y pulsa Pegar aquí'); setState((){}); }),
+        SelAction(Icons.copy,'Copiar',()=>_copyMove(sel, move:false)),
+        SelAction(Icons.content_cut,'Mover',()=>_copyMove(sel, move:true)),
         SelAction(Icons.share,'Compartir',()=>_share(sel), color:kGold),
         SelAction(Icons.archive,'Comprimir',() async {
           await compressToZip(context, sel,
@@ -227,7 +259,11 @@ class _ES extends State<ExplorerScreen> {
       content:TextField(controller:ctrl, autofocus:true),
       actions:[TextButton(onPressed:()=>Navigator.pop(c,false), child:const Text('Cancelar')),
         FilledButton(onPressed:()=>Navigator.pop(c,true), child:const Text('Guardar'))]));
-    if(ok==true && ctrl.text.trim().isNotEmpty){ await File(it.path).rename('${File(it.path).parent.path}/${ctrl.text.trim()}'); _load(); } }
+    if(ok==true && ctrl.text.trim().isNotEmpty){
+      final dest='${File(it.path).parent.path}/${ctrl.text.trim()}';
+      try{ it.isDir ? await Directory(it.path).rename(dest) : await File(it.path).rename(dest); }
+      catch(e){ _msg('No se pudo renombrar: $e'); }
+      _load(); } }
   void _props(FileItem it)=>showDialog(context:context, builder:(c)=>AlertDialog(title:Text(it.name),
     content:Text('Ruta: ${it.path}\nTipo: ${it.isDir?'Carpeta':it.ext}\nTamaño: ${it.isDir?'-':fmtSize(it.size)}\nModificado: ${it.modified}'),
     actions:[FilledButton(onPressed:()=>Navigator.pop(c), child:const Text('Cerrar'))]));
@@ -237,7 +273,9 @@ class _ES extends State<ExplorerScreen> {
       actions:[TextButton(onPressed:()=>Navigator.pop(c,false), child:const Text('Cancelar')),
         FilledButton(onPressed:()=>Navigator.pop(c,true), child:const Text('Crear'))]));
     if(ok==true && ctrl.text.trim().isNotEmpty){ final p='$path/${ctrl.text.trim()}';
-      folder?await Directory(p).create():await File(p).create(); _load(); } }
+      try{ folder?await Directory(p).create(recursive:true):await File(p).create(); }
+      catch(e){ _msg('No se pudo crear: $e'); }
+      _load(); } }
 
   // ── Organizar por tipo (pedido de Mauricio): crea una carpeta por tipo
   // y mueve ahí los archivos de ESTA carpeta, con confirmación, progreso
@@ -375,8 +413,11 @@ class _ES extends State<ExplorerScreen> {
     if(it.ext=='pdf') return Icons.picture_as_pdf; if(it.ext=='apk') return Icons.android;
     if(archiveExts.contains(it.ext)) return Icons.archive; return Icons.insert_drive_file; }
   @override Widget build(BuildContext c){
-    final crumbs=path.split('/').where((e)=>e.isNotEmpty).toList();
-    return Scaffold(appBar:AppBar(title:Text(widget.title), actions:[
+    return PopScope(canPop: isLibrary || path==widget.path,
+      onPopInvokedWithResult:(didPop,_){ if(didPop) return;
+        if(isInside(path, widget.path) && path!=widget.path) _goUp();
+        else _goPath(widget.path); },
+      child: Scaffold(appBar:AppBar(title:Text(widget.title), actions:[
         if(isTrash && items.isNotEmpty) IconButton(icon:const Icon(Icons.delete_sweep), tooltip:'Vaciar papelera', onPressed:() async {
           final ok=await showDialog<bool>(context:context, builder:(c2)=>AlertDialog(title:const Text('Vaciar papelera'),
             content:Text('Se borrarán definitivamente ${items.length} elemento(s). No se puede deshacer.'),
@@ -407,10 +448,13 @@ class _ES extends State<ExplorerScreen> {
           if(!isLibrary && !isTrash) const PopupMenuItem(value:'restoreOrg', child:Text('Restablecer organización')),
         ])]),
       body: Column(children:[
-        if(!isLibrary) SingleChildScrollView(scrollDirection:Axis.horizontal, padding:const EdgeInsets.symmetric(horizontal:8),
-          child: Row(children:[ for(var i=0;i<crumbs.length;i++) TextButton(
-            onPressed:(){ path='/'+crumbs.take(i+1).join('/'); _load(); },
-            child:Text(crumbs[i], style:const TextStyle(color:kCyan))) ])),
+        if(!isLibrary) RootsChips(current:path, onPick:_goPath),
+        if(!isLibrary) Row(children:[
+          Padding(padding:const EdgeInsets.only(left:10),
+            child: FilledButton.tonalIcon(icon:const Icon(Icons.arrow_upward, size:18),
+              label:const Text('Subir'),
+              onPressed: canGoUp(path, roots) ? _goUp : null)),
+          Expanded(child: PathCrumbs(path:path, onPick:_goPath)) ]),
         if(!loading) Padding(padding:const EdgeInsets.fromLTRB(14,6,14,0),
           child: Align(alignment:Alignment.centerLeft, child: Text(
             isLibrary ? '${displayed.length} archivo(s)${source.isEmpty?'':' · $source'}'
@@ -421,19 +465,6 @@ class _ES extends State<ExplorerScreen> {
             border:OutlineInputBorder(borderRadius:BorderRadius.all(Radius.circular(14)))),
             onChanged:(v)=>setState(()=>filter=v))),
         if(selected.isNotEmpty) _selectionBar(),
-        if(clipboard.isNotEmpty) Container(
-          margin:const EdgeInsets.fromLTRB(10,2,10,6), padding:const EdgeInsets.all(10),
-          decoration:BoxDecoration(color:kCard2, borderRadius:BorderRadius.circular(16),
-            border:Border.all(color:kGold.withOpacity(.7))),
-          child: Row(children:[ const Icon(Icons.content_paste, color:kGold), const SizedBox(width:8),
-            Expanded(child:Text('${clipboard.length} en portapapeles (${cut?'mover':'copiar'})',
-              style:const TextStyle(fontWeight:FontWeight.w700))),
-            FilledButton.icon(icon:const Icon(Icons.paste), label:const Text('Pegar aquí'),
-              onPressed:() async {
-              final dest=isLibrary?'/storage/emulated/0/Download':path; for(final p in clipboard) cut?await moveEntity(p,dest):await copyEntity(p,dest);
-              clipboard=[]; selected.clear(); _msg('Pegado en $dest'); _load(); }),
-            IconButton(icon:const Icon(Icons.close), tooltip:'Cancelar portapapeles',
-              onPressed:()=>setState(()=>clipboard=[])) ])),
         Expanded(child: loading
           ? Center(child: Column(mainAxisSize:MainAxisSize.min, children:[
               const CircularProgressIndicator(), const SizedBox(height:16),
@@ -444,7 +475,7 @@ class _ES extends State<ExplorerScreen> {
               gridDelegate:const SliverGridDelegateWithMaxCrossAxisExtent(maxCrossAxisExtent:150, mainAxisSpacing:10, crossAxisSpacing:10),
               itemCount:displayed.length, itemBuilder:(_,i)=>RepaintBoundary(child:_tile(displayed[i])))
             : ListView.builder(cacheExtent:900, addAutomaticKeepAlives:false, itemCount:displayed.length, itemBuilder:(_,i)=>RepaintBoundary(child:_row(displayed[i])))),
-      ])); }
+      ]))); }
   Widget _emptyState()=> isTrash && filter.isEmpty && error==null
     ? const Center(child: Padding(padding:EdgeInsets.all(28), child: Column(mainAxisSize:MainAxisSize.min, children:[
         Icon(Icons.delete_outline, size:64, color:kRed), SizedBox(height:14),

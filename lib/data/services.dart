@@ -43,9 +43,37 @@ Future<List<FileItem>> listDir(String path, {bool hidden=false, SortMode sort=So
     return asc?r:-r; });
   return out;
 }
+/// Raíces navegables: almacenamiento interno + SD/USB detectados.
+/// Devuelve pares (ruta, etiqueta). Incluye Descargas como acceso.
+Future<List<(String,String)>> storageRoots() async {
+  final out=<(String,String)>[('/storage/emulated/0','Interno')];
+  final seen={'/storage/emulated/0'};
+  try {
+    for(final v in await Native.volumes()){
+      if(v.isEmpty || !seen.add(v)) continue;
+      out.add((v, 'SD/USB ${v.split('/').last}'));
+    }
+  } catch(_){}
+  try {
+    await for(final e in Directory('/storage').list(followLinks:false)){
+      final name=e.path.split('/').last;
+      if(e is Directory && name!='emulated' && name!='self' && seen.add(e.path)){
+        out.add((e.path, 'SD/USB $name'));
+      }
+    }
+  } catch(_){}
+  out.add(('/storage/emulated/0/Download','Descargas'));
+  return out;
+}
+/// ¿[path] es [root] o está dentro de [root]?
+bool isInside(String path, String root) =>
+    path==root || path.startsWith('$root/');
 Future<void> copyEntity(String src, String dstDir) async {
-  final name = src.split('/').last; var dst = '$dstDir/$name'; var i=1;
-  while (await FileSystemEntity.type(dst) != FileSystemEntityType.notFound) { dst = '$dstDir/${name.split('.').first} ($i).${name.split('.').length>1?name.split('.').last:''}'; i++; }
+  if (isInside(dstDir, src)) {
+    throw ArgumentError('No se puede copiar una carpeta dentro de sí misma');
+  }
+  final name = src.split('/').last;
+  final dst = await _uniquePath(dstDir, name);
   if (await FileSystemEntity.isDirectory(src)) {
     await Directory(dst).create(recursive:true);
     await for (final e in Directory(src).list(recursive:true)) {
@@ -56,7 +84,12 @@ Future<void> copyEntity(String src, String dstDir) async {
   } else { await File(src).copy(dst); }
 }
 Future<void> moveEntity(String src, String dstDir) async {
-  try { await FileSystemEntity.isDirectory(src) ? await Directory(src).rename('$dstDir/${src.split('/').last}') : await File(src).rename('$dstDir/${src.split('/').last}'); }
+  if (isInside(dstDir, src)) {
+    throw ArgumentError('No se puede mover una carpeta dentro de sí misma');
+  }
+  if (File(src).parent.path == dstDir) return; // ya está ahí
+  final dst = await _uniquePath(dstDir, src.split('/').last);
+  try { await FileSystemEntity.isDirectory(src) ? await Directory(src).rename(dst) : await File(src).rename(dst); }
   catch(_) { await copyEntity(src, dstDir); await deleteEntity(src); }
 }
 Future<void> deleteEntity(String p) async { if (await FileSystemEntity.isDirectory(p)) await Directory(p).delete(recursive:true); else await File(p).delete(); }

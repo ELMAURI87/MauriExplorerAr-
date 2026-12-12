@@ -219,3 +219,24 @@ versión encima de la anterior sin desinstalar y sin perder datos.
   Compartir de Android) y Cancelar, sin ElectricMenuSheet/ElectricTap.
   explorer.dart delega en showShareSheet; búsqueda ya lo usaba.
   Misma firma estable de siempre.
+
+## v2.0.13 (2026-12-12) — navegación de destino en Mover/Copiar
+- Fallo: Mover/Copiar del explorador usaba un portapapeles local a la
+  pantalla; al entrar en una subcarpeta (nueva ExplorerScreen) se
+  perdía, en BIBLIOTECA pegaba siempre en Descargas y no había forma
+  de llegar a SD/USB. Ahora Copiar/Mover abre el selector de destino
+  completo (igual que búsqueda) con progreso y errores por elemento.
+- Selector de carpeta (pickFolder) rehecho: raíces Interno/SD-USB/
+  Descargas (Native.volumes + escaneo de /storage), migas de pan con
+  etiqueta de unidad, botón Subir visible, atrás sube un nivel antes
+  de salir, crear carpeta, estado de error con Reintentar y bloqueo
+  de destinos dentro de lo movido/copiado (exclude).
+- Misma navegación en el selector de archivos de Red (pickFiles) y
+  en el explorador (raíces + Subir + migas con etiqueta; atrás vuelve
+  a la carpeta inicial antes de salir).
+- Comprimir permite cambiar el destino con el selector (antes fijo).
+- copyEntity/moveEntity: protección contra copiar/mover una carpeta
+  dentro de sí misma, nombre único correcto con puntos, mover a la
+  misma carpeta es no-op, colisión al mover renombra en vez de fallar.
+- Renombrar/crear con errores visibles (antes podían fallar en
+  silencio o lanzar excepción). Misma firma estable de siempre.

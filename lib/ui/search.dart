@@ -461,26 +461,36 @@ class _SearchState extends State<SearchScreen> {
       );
 
   Future<void> _copyMove(List<String> targets, {required bool move}) async {
-    final dest =
-        await pickFolder(context, title: move ? 'Mover a…' : 'Copiar a…');
+    final dest = await pickFolder(context,
+        initial: File(targets.first).parent.path,
+        title: move ? 'Mover a…' : 'Copiar a…',
+        exclude: targets);
     if (dest == null || !mounted) return;
+    var done = 0;
+    var errors = 0;
     final ok =
         await runWithProgress(context, title: move ? 'Moviendo…' : 'Copiando…',
             task: (onProgress, isCancelled) async {
       for (var i = 0; i < targets.length; i++) {
         if (isCancelled()) return;
         onProgress(i / targets.length, targets[i].split('/').last);
-        if (move) {
-          await moveEntity(targets[i], dest);
-        } else {
-          await copyEntity(targets[i], dest);
+        try {
+          if (move) {
+            await moveEntity(targets[i], dest);
+          } else {
+            await copyEntity(targets[i], dest);
+          }
+          done++;
+        } catch (_) {
+          errors++;
         }
       }
       onProgress(1, 'Listo');
     });
     if (ok) {
       setState(() => selected.clear());
-      _msg('${move ? 'Movido' : 'Copiado'} a $dest');
+      _msg('${move ? 'Movidos' : 'Copiados'} $done de ${targets.length} a $dest'
+          '${errors > 0 ? ' · $errors con error' : ''}');
       _buildIndex();
     }
   }

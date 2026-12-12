@@ -951,50 +951,62 @@ class _FilePickerScreen extends StatefulWidget {
 class _FilePickerState extends State<_FilePickerScreen> {
   late String path;
   List<FileItem> items = [];
+  List<(String,String)> roots = const [('/storage/emulated/0','Interno')];
   bool loading = true;
+  String? error;
   final Set<String> selected = {};
 
   @override
   void initState() {
     super.initState();
     path = widget.initial;
+    storageRoots().then((r) { if (mounted) setState(() => roots = r); });
     _load();
   }
 
   Future<void> _load() async {
-    setState(() => loading = true);
+    setState(() { loading = true; error = null; });
     try {
       items = await listDir(path);
-    } catch (_) {
+    } catch (e) {
       items = [];
+      error = '$e';
     }
     if (mounted) setState(() => loading = false);
   }
 
+  void _go(String p) { path = p; _load(); }
+  void _up() { if (canGoUp(path, roots)) _go(File(path).parent.path); }
+
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
+    final up = canGoUp(path, roots);
+    return PopScope(
+      canPop: !up,
+      onPopInvokedWithResult: (didPop, _) { if (!didPop) _up(); },
+      child: Scaffold(
       appBar: AppBar(
         title: const Text('Elegir archivos'),
-        actions: [
-          if (path != kStorageRoot)
-            IconButton(
-              icon: const Icon(Icons.arrow_upward),
-              tooltip: 'Subir',
-              onPressed: () {
-                path = File(path).parent.path;
-                _load();
-              },
-            ),
-        ],
       ),
       body: Column(children: [
+        RootsChips(current: path, onPick: _go),
+        Row(children: [
+          Padding(
+            padding: const EdgeInsets.only(left: 10),
+            child: FilledButton.tonalIcon(
+              icon: const Icon(Icons.arrow_upward, size: 18),
+              label: const Text('Subir'),
+              onPressed: up ? _up : null,
+            ),
+          ),
+          Expanded(child: PathCrumbs(path: path, onPick: _go)),
+        ]),
         Padding(
-          padding: const EdgeInsets.all(12),
+          padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
           child: Row(children: [
             Expanded(
                 child: Text(path,
-                    style: const TextStyle(color: kCyan),
+                    style: const TextStyle(color: Colors.white70, fontSize: 12),
                     overflow: TextOverflow.ellipsis)),
             FilledButton.icon(
               icon: const Icon(Icons.check),
@@ -1008,7 +1020,19 @@ class _FilePickerState extends State<_FilePickerScreen> {
         Expanded(
           child: loading
               ? const Center(child: CircularProgressIndicator())
-              : items.isEmpty
+              : error != null
+                  ? Center(
+                      child: Column(mainAxisSize: MainAxisSize.min, children: [
+                      const Icon(Icons.lock_outline, size: 48, color: kGold),
+                      const SizedBox(height: 10),
+                      const Text('No se puede leer esta carpeta'),
+                      const SizedBox(height: 12),
+                      FilledButton.icon(
+                          icon: const Icon(Icons.refresh),
+                          label: const Text('Reintentar'),
+                          onPressed: _load),
+                    ]))
+                  : items.isEmpty
                   ? const Center(child: Text('Carpeta vacía'))
                   : ListView.builder(
                       itemCount: items.length,
@@ -1065,6 +1089,7 @@ class _FilePickerState extends State<_FilePickerScreen> {
                     ),
         ),
       ]),
+      ),
     );
   }
 }

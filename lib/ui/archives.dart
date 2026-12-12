@@ -224,21 +224,134 @@ Future<bool> runWithProgress(
   return ok;
 }
 
-/// Selector de carpeta sencillo (navegable, apto para mando TV).
+/// Fila de raíces navegables (Interno, SD/USB, Descargas) compartida
+/// por los selectores de carpeta y de archivos.
+class RootsChips extends StatelessWidget {
+  final String current;
+  final void Function(String path) onPick;
+  const RootsChips({super.key, required this.current, required this.onPick});
+  @override
+  Widget build(BuildContext context) {
+    return FutureBuilder<List<(String,String)>>(
+      future: storageRoots(),
+      builder: (_, snap) {
+        final roots = snap.data ?? const [('/storage/emulated/0','Interno')];
+        return SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          padding: const EdgeInsets.symmetric(horizontal: 10),
+          child: Row(children: [
+            for (final (path, label) in roots)
+              Padding(
+                padding: const EdgeInsets.only(right: 8),
+                child: ChoiceChip(
+                  avatar: Icon(
+                      label.startsWith('SD')
+                          ? Icons.sd_storage
+                          : label == 'Descargas'
+                              ? Icons.download
+                              : Icons.phone_android,
+                      size: 18),
+                  label: Text(label),
+                  selected: current == path,
+                  onSelected: (_) => onPick(path),
+                ),
+              ),
+          ]),
+        );
+      },
+    );
+  }
+}
+
+/// Migas de pan navegables: cada segmento salta a esa carpeta.
+/// La raíz conocida se muestra con su etiqueta (Interno, SD/USB…).
+class PathCrumbs extends StatelessWidget {
+  final String path;
+  final void Function(String path) onPick;
+  const PathCrumbs({super.key, required this.path, required this.onPick});
+  @override
+  Widget build(BuildContext context) {
+    return FutureBuilder<List<(String,String)>>(
+      future: storageRoots(),
+      builder: (_, snap) {
+        final roots = snap.data ?? const [('/storage/emulated/0','Interno')];
+        (String,String)? root;
+        for (final r in roots) {
+          if (isInside(path, r.$1) && r.$2 != 'Descargas') {
+            if (root == null || r.$1.length > root.$1.length) root = r;
+          }
+        }
+        final crumbs = <(String,String)>[];
+        if (root != null) {
+          crumbs.add(root);
+          var rest = path.substring(root.$1.length);
+          var acc = root.$1;
+          for (final seg in rest.split('/').where((e) => e.isNotEmpty)) {
+            acc = '$acc/$seg';
+            crumbs.add((acc, seg));
+          }
+        } else {
+          var acc = '';
+          for (final seg in path.split('/').where((e) => e.isNotEmpty)) {
+            acc = '$acc/$seg';
+            crumbs.add((acc, seg));
+          }
+        }
+        return SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          padding: const EdgeInsets.symmetric(horizontal: 8),
+          child: Row(children: [
+            for (var i = 0; i < crumbs.length; i++) ...[
+              if (i > 0)
+                const Icon(Icons.chevron_right, size: 16, color: Colors.white38),
+              TextButton(
+                onPressed: () => onPick(crumbs[i].$1),
+                child: Text(crumbs[i].$2,
+                    style: TextStyle(
+                        color: i == crumbs.length - 1 ? kGold : kCyan,
+                        fontWeight: i == crumbs.length - 1
+                            ? FontWeight.w800
+                            : FontWeight.w500)),
+              ),
+            ],
+          ]),
+        );
+      },
+    );
+  }
+}
+
+/// ¿Se puede subir un nivel desde [path]? No en una raíz de unidad.
+bool canGoUp(String path, List<(String,String)> roots) {
+  if (path == '/storage' || path == '/') return false;
+  for (final r in roots) {
+    if (r.$2 != 'Descargas' && path == r.$1) return false;
+  }
+  return path.contains('/');
+}
+
+/// Selector de carpeta completo: raíces (interno, SD/USB, Descargas),
+/// migas de pan, subir de nivel (botón y atrás), crear carpeta y
+/// protección contra elegir una carpeta dentro de lo que se mueve.
 /// Devuelve la ruta elegida o null si se cancela.
 Future<String?> pickFolder(BuildContext context,
-    {String initial = kStorageRoot, String title = 'Elegir carpeta'}) {
+    {String initial = kStorageRoot,
+    String title = 'Elegir carpeta',
+    List<String> exclude = const []}) {
   return Navigator.push<String>(
     context,
     MaterialPageRoute(
-        builder: (_) => _FolderPickerScreen(initial: initial, title: title)),
+        builder: (_) => _FolderPickerScreen(
+            initial: initial, title: title, exclude: exclude)),
   );
 }
 
 class _FolderPickerScreen extends StatefulWidget {
   final String initial;
   final String title;
-  const _FolderPickerScreen({required this.initial, required this.title});
+  final List<String> exclude;
+  const _FolderPickerScreen(
+      {required this.initial, required this.title, this.exclude = const []});
   @override
   State<_FolderPickerScreen> createState() => _FolderPickerState();
 }
@@ -246,81 +359,155 @@ class _FolderPickerScreen extends StatefulWidget {
 class _FolderPickerState extends State<_FolderPickerScreen> {
   late String path;
   List<FileItem> dirs = [];
+  List<(String,String)> roots = const [('/storage/emulated/0','Interno')];
   bool loading = true;
+  String? error;
 
   @override
   void initState() {
     super.initState();
     path = widget.initial;
+    storageRoots().then((r) { if (mounted) setState(() => roots = r); });
     _load();
   }
 
   Future<void> _load() async {
-    setState(() => loading = true);
+    setState(() { loading = true; error = null; });
     try {
       final all = await listDir(path);
       dirs = all.where((e) => e.isDir).toList();
-    } catch (_) {
+    } catch (e) {
       dirs = [];
+      error = '$e';
     }
     if (mounted) setState(() => loading = false);
   }
 
+  void _go(String p) { path = p; _load(); }
+  void _up() { if (canGoUp(path, roots)) _go(File(path).parent.path); }
+
+  bool get _invalid =>
+      widget.exclude.any((x) => isInside(path, x));
+
+  Future<void> _newFolder() async {
+    final ctrl = TextEditingController();
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: const Text('Nueva carpeta'),
+        content: TextField(
+            controller: ctrl,
+            autofocus: true,
+            decoration: const InputDecoration(labelText: 'Nombre')),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(c, false),
+              child: const Text('Cancelar')),
+          FilledButton(
+              onPressed: () => Navigator.pop(c, true),
+              child: const Text('Crear')),
+        ],
+      ),
+    );
+    if (ok == true && ctrl.text.trim().isNotEmpty) {
+      try {
+        await Directory('$path/${ctrl.text.trim()}').create(recursive: true);
+        _load();
+      } catch (e) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(content: Text('No se pudo crear: $e')));
+        }
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(title: Text(widget.title)),
-      body: Column(children: [
-        Padding(
-          padding: const EdgeInsets.all(12),
-          child: Row(children: [
-            Expanded(
-                child: Text(path,
-                    style: const TextStyle(color: kCyan),
-                    overflow: TextOverflow.ellipsis)),
-            if (path != kStorageRoot)
-              IconButton(
+    final up = canGoUp(path, roots);
+    return PopScope(
+      canPop: !up,
+      onPopInvokedWithResult: (didPop, _) { if (!didPop) _up(); },
+      child: Scaffold(
+        appBar: AppBar(title: Text(widget.title), actions: [
+          IconButton(
+            icon: const Icon(Icons.create_new_folder),
+            tooltip: 'Nueva carpeta',
+            onPressed: _newFolder,
+          ),
+        ]),
+        body: Column(children: [
+          RootsChips(current: path, onPick: _go),
+          PathCrumbs(path: path, onPick: _go),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
+            child: Row(children: [
+              FilledButton.tonalIcon(
                 icon: const Icon(Icons.arrow_upward),
-                tooltip: 'Subir',
-                onPressed: () {
-                  path = File(path).parent.path;
-                  _load();
-                },
+                label: const Text('Subir'),
+                onPressed: up ? _up : null,
               ),
-            FilledButton.icon(
-              icon: const Icon(Icons.check),
-              label: const Text('Usar esta carpeta'),
-              onPressed: () => Navigator.pop(context, path),
+              const SizedBox(width: 10),
+              Expanded(
+                  child: Text(path,
+                      style: const TextStyle(color: Colors.white70, fontSize: 12),
+                      overflow: TextOverflow.ellipsis)),
+              FilledButton.icon(
+                icon: const Icon(Icons.check),
+                label: const Text('Usar esta carpeta'),
+                onPressed:
+                    _invalid ? null : () => Navigator.pop(context, path),
+              ),
+            ]),
+          ),
+          if (_invalid)
+            const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 14),
+              child: Text(
+                  'No puedes elegir una carpeta dentro de lo que estás moviendo o copiando.',
+                  style: TextStyle(color: kRed, fontWeight: FontWeight.w600)),
             ),
-          ]),
-        ),
-        Expanded(
-          child: loading
-              ? const Center(child: CircularProgressIndicator())
-              : dirs.isEmpty
-                  ? const Center(child: Text('Sin subcarpetas'))
-                  : ListView.builder(
-                      itemCount: dirs.length,
-                      itemBuilder: (_, i) => Padding(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 10, vertical: 4),
-                        child: FocusCard(
-                          onTap: () {
-                            path = dirs[i].path;
-                            _load();
-                          },
-                          child: Row(children: [
-                            const Icon(Icons.folder, color: kFolder, size: 36),
-                            const SizedBox(width: 12),
-                            Expanded(child: Text(dirs[i].name)),
-                            const Icon(Icons.chevron_right,
-                                color: Colors.white54),
-                          ]),
-                        ),
-                      ),
-                    ),
-        ),
-      ]),
+          Expanded(
+            child: loading
+                ? const Center(child: CircularProgressIndicator())
+                : error != null
+                    ? Center(
+                        child: Column(mainAxisSize: MainAxisSize.min, children: [
+                        const Icon(Icons.lock_outline, size: 48, color: kGold),
+                        const SizedBox(height: 10),
+                        const Text('No se puede leer esta carpeta'),
+                        Text(error!,
+                            style: const TextStyle(
+                                color: Colors.white54, fontSize: 12)),
+                        const SizedBox(height: 12),
+                        FilledButton.icon(
+                            icon: const Icon(Icons.refresh),
+                            label: const Text('Reintentar'),
+                            onPressed: _load),
+                      ]))
+                    : dirs.isEmpty
+                        ? const Center(child: Text('Sin subcarpetas'))
+                        : ListView.builder(
+                            itemCount: dirs.length,
+                            itemBuilder: (_, i) => Padding(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 10, vertical: 4),
+                              child: FocusCard(
+                                onTap: () => _go(dirs[i].path),
+                                child: Row(children: [
+                                  const Icon(Icons.folder,
+                                      color: kFolder, size: 36),
+                                  const SizedBox(width: 12),
+                                  Expanded(child: Text(dirs[i].name)),
+                                  const Icon(Icons.chevron_right,
+                                      color: Colors.white54),
+                                ]),
+                              ),
+                            ),
+                          ),
+          ),
+        ]),
+      ),
     );
   }
 }
@@ -331,32 +518,44 @@ class _FolderPickerState extends State<_FolderPickerScreen> {
 Future<File?> compressToZip(BuildContext context, List<String> paths,
     {String? destDir}) async {
   if (paths.isEmpty) return null;
-  final dir = destDir ?? File(paths.first).parent.path;
+  var dir = destDir ?? File(paths.first).parent.path;
   final suggested = paths.length == 1
       ? '${_stem(_base(paths.first))}.zip'
       : 'MauriExplorerAr-${DateTime.now().millisecondsSinceEpoch}.zip';
   final ctrl = TextEditingController(text: suggested);
   final ok = await showDialog<bool>(
     context: context,
-    builder: (c) => AlertDialog(
-      title: const Text('Comprimir a ZIP'),
-      content: Column(mainAxisSize: MainAxisSize.min, children: [
-        TextField(
-            controller: ctrl,
-            autofocus: true,
-            decoration: const InputDecoration(labelText: 'Nombre del ZIP')),
-        const SizedBox(height: 8),
-        Text('Se guardará en:\n$dir',
-            style: const TextStyle(color: Colors.white70, fontSize: 12)),
-      ]),
-      actions: [
-        TextButton(
-            onPressed: () => Navigator.pop(c, false),
-            child: const Text('Cancelar')),
-        FilledButton(
-            onPressed: () => Navigator.pop(c, true),
-            child: const Text('Comprimir')),
-      ],
+    builder: (c) => StatefulBuilder(
+      builder: (c, setSt) => AlertDialog(
+        title: const Text('Comprimir a ZIP'),
+        content: Column(mainAxisSize: MainAxisSize.min, children: [
+          TextField(
+              controller: ctrl,
+              autofocus: true,
+              decoration: const InputDecoration(labelText: 'Nombre del ZIP')),
+          const SizedBox(height: 8),
+          Text('Se guardará en:\n$dir',
+              style: const TextStyle(color: Colors.white70, fontSize: 12)),
+          const SizedBox(height: 8),
+          OutlinedButton.icon(
+            icon: const Icon(Icons.folder_open),
+            label: const Text('Cambiar destino…'),
+            onPressed: () async {
+              final d = await pickFolder(c,
+                  initial: dir, title: 'Guardar ZIP en…');
+              if (d != null) setSt(() => dir = d);
+            },
+          ),
+        ]),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(c, false),
+              child: const Text('Cancelar')),
+          FilledButton(
+              onPressed: () => Navigator.pop(c, true),
+              child: const Text('Comprimir')),
+        ],
+      ),
     ),
   );
   if (ok != true || !context.mounted) return null;
