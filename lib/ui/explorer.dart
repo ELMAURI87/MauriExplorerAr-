@@ -180,6 +180,88 @@ class _ES extends State<ExplorerScreen> {
         FilledButton(onPressed:()=>Navigator.pop(c,true), child:const Text('Crear'))]));
     if(ok==true && ctrl.text.trim().isNotEmpty){ final p='$path/${ctrl.text.trim()}';
       folder?await Directory(p).create():await File(p).create(); _load(); } }
+
+  // ── Organizar por tipo (pedido de Mauricio): crea una carpeta por tipo
+  // y mueve ahí los archivos de ESTA carpeta, con confirmación, progreso
+  // y deshacer. No toca subcarpetas ni sobrescribe (renombra si choca).
+  String _typeFolder(String ext){
+    if(imageExts.contains(ext)) return 'Imágenes';
+    if(videoExts.contains(ext)) return 'Vídeos';
+    if(audioExts.contains(ext)) return 'Audio';
+    if(docExts.contains(ext)) return 'Documentos';
+    if(ext=='apk'||ext=='aab'||ext=='xapk') return 'APK';
+    if(archiveExts.contains(ext)) return 'Comprimidos';
+    return 'Otros';
+  }
+  String _uniquePath(String dest){
+    if(FileSystemEntity.typeSync(dest)==FileSystemEntityType.notFound) return dest;
+    final dir=File(dest).parent.path; final name=dest.split('/').last;
+    final dot=name.lastIndexOf('.');
+    final stem=dot>0?name.substring(0,dot):name; final ext=dot>0?name.substring(dot):'';
+    var i=1; while(true){ final cand='$dir/$stem ($i)$ext';
+      if(FileSystemEntity.typeSync(cand)==FileSystemEntityType.notFound) return cand; i++; }
+  }
+  Future<void> _organize() async {
+    if(isLibrary || isTrash) return;
+    final files=items.where((e)=>!e.isDir).toList();
+    if(files.isEmpty){ _msg('No hay archivos sueltos que organizar en esta carpeta'); return; }
+    final groups=<String,List<FileItem>>{};
+    for(final f in files) groups.putIfAbsent(_typeFolder(f.ext),()=>[]).add(f);
+    final ok=await showDialog<bool>(context:context, builder:(c)=>AlertDialog(
+      icon:const OrbIcon3D(icon:Icons.auto_awesome_motion, color:kCyan, size:56),
+      title:const Text('Organizar por tipo'),
+      content:Text('Se moverán ${files.length} archivo(s) de esta carpeta a:\n\n'
+        '${groups.entries.map((e)=>'• ${e.key}: ${e.value.length}').join('\n')}\n\n'
+        'Las subcarpetas no se tocan y nada se sobrescribe. Podrás deshacerlo.'),
+      actions:[TextButton(onPressed:()=>Navigator.pop(c,false), child:const Text('Cancelar')),
+        FilledButton(onPressed:()=>Navigator.pop(c,true), child:const Text('Organizar'))]));
+    if(ok!=true || !mounted) return;
+    final progress=ValueNotifier<double>(0);
+    showDialog(context:context, barrierDismissible:false, builder:(c)=>AlertDialog(
+      title:const Text('Organizando…'),
+      content:ValueListenableBuilder<double>(valueListenable:progress,
+        builder:(_,v,__)=>Column(mainAxisSize:MainAxisSize.min, children:[
+          LinearProgressIndicator(value:v, color:kCyan, backgroundColor:kCard2),
+          const SizedBox(height:12), Text('${(v*files.length).round()} de ${files.length} archivo(s)')]))));
+    final moves=<(String,String)>[]; var done=0; var errors=0;
+    for(final entry in groups.entries){
+      final dir=Directory('$path/${entry.key}');
+      try{ await dir.create(recursive:true); }catch(_){ errors+=entry.value.length; done+=entry.value.length; progress.value=done/files.length; continue; }
+      for(final f in entry.value){
+        try{
+          final dest=_uniquePath('${dir.path}/${f.name}');
+          try{ await File(f.path).rename(dest); }
+          catch(_){ await File(f.path).copy(dest); await File(f.path).delete(); }
+          moves.add((f.path,dest));
+        }catch(_){ errors++; }
+        done++; progress.value=done/files.length;
+      }
+    }
+    if(mounted) Navigator.pop(context); // cierra progreso
+    selected.clear(); await _load();
+    if(!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      content:Text('Organizados ${moves.length} archivo(s) en ${groups.length} carpeta(s)${errors>0?' · $errors con error':''} ⚡'),
+      duration:const Duration(seconds:12),
+      action:moves.isEmpty?null:SnackBarAction(label:'Deshacer', onPressed:() async {
+        var back=0;
+        for(final (orig,dest) in moves.reversed){
+          try{
+            if(await File(dest).exists()){
+              final target=_uniquePath(orig);
+              try{ await File(dest).rename(target); }
+              catch(_){ await File(dest).copy(target); await File(dest).delete(); }
+              back++;
+            }
+          }catch(_){}
+        }
+        for(final name in groups.keys){
+          try{ final d=Directory('$path/$name');
+            if(await d.exists() && await d.list().isEmpty) await d.delete(); }catch(_){}
+        }
+        await _load(); _msg('Deshecho: $back archivo(s) de vuelta');
+      })));
+  }
   IconData _icon(FileItem it){ if(it.isDir) return Icons.folder; if(imageExts.contains(it.ext)) return Icons.image;
     if(videoExts.contains(it.ext)) return Icons.movie; if(audioExts.contains(it.ext)) return Icons.music_note;
     if(it.ext=='pdf') return Icons.picture_as_pdf; if(it.ext=='apk') return Icons.android;
@@ -193,13 +275,15 @@ class _ES extends State<ExplorerScreen> {
             actions:[TextButton(onPressed:()=>Navigator.pop(c2,false), child:const Text('Cancelar')),
               FilledButton(onPressed:()=>Navigator.pop(c2,true), child:const Text('Vaciar'))]));
           if(ok==true){ await emptyTrash(); selected.clear(); _msg('Papelera vaciada'); _load(); } }),
+        if(!isLibrary && !isTrash) IconButton(icon:const Icon(Icons.auto_awesome_motion, color:kCyan), tooltip:'Organizar por tipo', onPressed:_organize),
         IconButton(icon:const Icon(Icons.search), tooltip:'Buscar en todo', onPressed:()=>Navigator.push(context, MaterialPageRoute(builder:(_)=>SearchScreen(currentFolder:path)))),
         IconButton(icon:Icon(grid?Icons.view_list:Icons.grid_view), onPressed:()=>setState(()=>grid=!grid)),
         PopupMenuButton<String>(onSelected:(v) async { switch(v){
           case 'hidden': hidden=!hidden; break; case 'asc': asc=!asc; break;
           case 'name': sort=SortMode.name; break; case 'date': sort=SortMode.date; break;
           case 'size': sort=SortMode.size; break; case 'type': sort=SortMode.type; break;
-          case 'folder': await _create(true); return; case 'file': await _create(false); return; }
+          case 'folder': await _create(true); return; case 'file': await _create(false); return;
+          case 'organize': await _organize(); return; }
           if(isLibrary){ if(mounted) setState((){}); } else _load(); }, itemBuilder:(_)=>[
           const PopupMenuItem(value:'name', child:Text('Ordenar por nombre')),
           const PopupMenuItem(value:'date', child:Text('Ordenar por fecha')),
@@ -209,6 +293,7 @@ class _ES extends State<ExplorerScreen> {
           PopupMenuItem(value:'hidden', child:Text(hidden?'Ocultar ocultos':'Mostrar ocultos')),
           if(!isLibrary && !isTrash) const PopupMenuItem(value:'folder', child:Text('Nueva carpeta')),
           if(!isLibrary && !isTrash) const PopupMenuItem(value:'file', child:Text('Nuevo archivo')),
+          if(!isLibrary && !isTrash) const PopupMenuItem(value:'organize', child:Text('Organizar por tipo')),
         ])]),
       body: Column(children:[
         if(!isLibrary) SingleChildScrollView(scrollDirection:Axis.horizontal, padding:const EdgeInsets.symmetric(horizontal:8),

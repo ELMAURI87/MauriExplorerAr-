@@ -156,6 +156,7 @@ versión encima de la anterior sin desinstalar y sin perder datos.
   wake lock mientras haya servidor, tarjeta de exención de batería).
 - Atrás/deslizar en BIBLIOTECA o RED lleva a LOCAL en vez de salir;
   en LOCAL sigue preguntando «¿Deseas salir de la aplicación?».
+- Organizar por tipo: botón en la carpeta actual, crea Imágenes/Vídeos/Audio/Documentos/APK/Comprimidos/Otros según existan, confirmación con conteos, progreso, sin tocar subcarpetas ni sobrescribir (renombra si choca), deshacer desde el aviso.
 - Menús renovados: ElectricMenuSheet/ElectricMenuItem en theme.dart
   (cristal eléctrico 3D, asa, título, separador luminoso, icono esfera,
   descarga al tocar, foco D-pad visible) en explorador, búsqueda y
