@@ -240,3 +240,39 @@ versión encima de la anterior sin desinstalar y sin perder datos.
   misma carpeta es no-op, colisión al mover renombra en vez de fallar.
 - Renombrar/crear con errores visibles (antes podían fallar en
   silencio o lanzar excepción). Misma firma estable de siempre.
+
+## v2.0.14 (2026-12-12) — auditoría completa (método dogfood adaptado)
+- Incluye v2.0.13 (Mover/Copiar con selector completo; nunca se
+  entregó por separado) más la auditoría de toda la app con la skill
+  dogfood de skills.sh (sin emulador en la VM: método adaptado con
+  mapa, pistas por flujo y registro por severidad; informe en
+  replica/auditoria-v2.0.13.md).
+- Explorador: renombrar ya no sobrescribe (pregunta nombre único) ni
+  acepta rutas; la selección se limpia al cambiar de carpeta y se
+  poda; cargas con token de generación; visores desde lo visible con
+  índice protegido; Favoritos con pantalla propia (LOCAL y
+  BIBLIOTECA) y rutas actualizadas al renombrar/mover; atrás ya no
+  rebota a la subcarpeta; lista vuelve arriba al cambiar de carpeta;
+  límite de 800 en Biblioteca etiquetado; error de MediaStore no se
+  queda pegado tras el respaldo; copiar/mover cancelable por trozos
+  conservando lo pendiente; menú ⋮ con alcance etiquetado y el mismo
+  Eliminar con confirmación que la barra; pulsación larga alterna
+  selección; tecla MENU abre el menú; foco inicial no destructivo en
+  la barra y primer ítem del menú con foco; papelera reconocida
+  dentro de carpetas eliminadas (Restaurar dentro), .meta oculto y
+  no operable, restaurar/vaciar con conteo de errores, origen en
+  sidecar si el metadato falla y aviso si no se pudo guardar.
+- Raíz primaria real (Native.volumes) para Store, papelera,
+  Descargas y carpetas conocidas (antes fijo emulated/0).
+- Visores: vídeo con error visible y Abrir con, −10/+10 s; audio con
+  estado real y slider acotado; imagen con errorBuilder, dispose y
+  anterior/siguiente; PDF sin setState tras dispose y páginas con
+  botones; texto grande en solo lectura parcial; APK sin refetch.
+- Comprimidos/búsqueda/navegador/red: ver informe de auditoría
+  (streaming, reintentos de contraseña, índice por unidades,
+  descargas .part saneadas, atrás web, FTP sin anónimo, servicios
+  locales por interruptor con PIN, Range/206, bloqueo de PIN tras
+  5 intentos, confirmación al salir con transferencia en curso).
+- Misma firma estable de siempre. Pendientes honestos: listener de
+  descargas de plataforma/blob y selector de archivos web en el
+  navegador, RAR/7z internos, motores SFTP/SMB, PiP/subtítulos.

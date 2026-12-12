@@ -73,6 +73,7 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Future<void> _init() async {
+    await initPrimaryRoot();
     try {
       _granted = await Native.hasAllFiles();
       _vols = await Native.volumes();
@@ -112,10 +113,10 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Future<void> _openTrash() async {
-    await Directory(_trashPath).create(recursive: true);
+    await Directory(kTrashDir).create(recursive: true);
     if (!mounted) return;
-    _open(const _Category(
-        'Papelera', 'Archivos eliminados', Icons.delete, kRed, _trashPath));
+    _open(_Category(
+        'Papelera', 'Archivos eliminados', Icons.delete, kRed, kTrashDir));
   }
 
   // ── LIMPIAR: vacía papelera + caché propia, con confirmación y tamaño real.
@@ -256,8 +257,21 @@ class _HomeScreenState extends State<HomeScreen> {
               ],
               if (_shared.isNotEmpty) ...[
                 const SizedBox(height: 14),
-                Text('Archivos compartidos recibidos: ${_shared.length}',
-                    style: const TextStyle(color: kGreen, fontWeight: FontWeight.w600)),
+                ElectricCard(
+                  accent: kGreen,
+                  onTap: () => _open(const _Category(
+                      'Recibidos', 'Compartidos con MauriExplorerAr',
+                      Icons.download, kGreen,
+                      '$_root/Download/MauriExplorerAr/Recibidos')),
+                  child: Row(children: [
+                    const OrbIcon3D(icon: Icons.download, color: kGreen, size: 44),
+                    const SizedBox(width: 12),
+                    Expanded(child: Text(
+                        '${_shared.length} archivo(s) recibido(s) en Descargas/MauriExplorerAr/Recibidos',
+                        style: const TextStyle(fontWeight: FontWeight.w700))),
+                    const Icon(Icons.chevron_right, color: kGreen),
+                  ]),
+                ),
               ],
               AnimatedSwitcher(
                 duration: const Duration(milliseconds: 280),
@@ -416,6 +430,7 @@ class _HomeScreenState extends State<HomeScreen> {
           'Descargas', 'Carpeta Download', Icons.download, kBlue, '$_root/Download'),
       const _Category.lib(
           'Recientes', 'Últimos archivos', Icons.history, kViolet, 'recent'),
+      const _Category('Favoritos', 'Marcados con estrella', Icons.star, kGold, _root),
       _Category(
           'SD / USB',
           hasExternal ? 'Unidad externa' : 'Sin unidad externa',
@@ -432,6 +447,12 @@ class _HomeScreenState extends State<HomeScreen> {
         const SectionTitle('Explorar'),
         _grid(big, isTv, onTap: (cat) {
           if (cat.title == 'Papelera') { _openTrash(); return; }
+          if (cat.title == 'Favoritos') {
+            Navigator.push(context, MaterialPageRoute(
+                builder: (_) => const ExplorerScreen(
+                    title: 'Favoritos', path: _root, fixedPaths: [])));
+            return;
+          }
           if (cat.title == 'SD / USB' && !hasExternal) {
             ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
                 content: Text('No se detectó ninguna SD ni USB conectado. '
@@ -533,6 +554,7 @@ class _HomeScreenState extends State<HomeScreen> {
           kOrange, 'compressed'),
       const _Category.lib(
           'Recientes', 'Últimos archivos', Icons.history, kViolet, 'recent'),
+      const _Category('Favoritos', 'Marcados con estrella', Icons.star, kGold, _root),
       const _Category(
           'Descargas', 'Carpeta Download', Icons.download, kBlue, '$_root/Download'),
     ];
@@ -541,7 +563,15 @@ class _HomeScreenState extends State<HomeScreen> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         const SectionTitle('Biblioteca multimedia'),
-        _grid(cats, isTv, onTap: _open),
+        _grid(cats, isTv, onTap: (cat) {
+          if (cat.title == 'Favoritos') {
+            Navigator.push(context, MaterialPageRoute(
+                builder: (_) => const ExplorerScreen(
+                    title: 'Favoritos', path: _root, fixedPaths: [])));
+            return;
+          }
+          _open(cat);
+        }),
       ],
     );
   }

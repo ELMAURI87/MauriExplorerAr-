@@ -14,16 +14,25 @@ class KeepAlive {
   /// Servidores que ahora mismo mantienen la app en primer plano.
   static bool get active => _reasons.isNotEmpty;
 
+  /// Último fallo al arrancar el servicio en primer plano (visible en
+  /// las pantallas de servidor: sin él Android puede matar el servidor
+  /// en segundo plano sin aviso).
+  static String? lastError;
+
   /// Llamar al encender un servidor (motivo único por servidor).
   static Future<void> acquire(String reason) async {
     final wasEmpty = _reasons.isEmpty;
     _reasons.add(reason);
     if (!wasEmpty) return;
     try {
-      await _ch.invokeMethod('startKeepAlive');
-    } catch (_) {
-      // Sin servicio el servidor sigue funcionando con la app abierta;
-      // no romper el encendido por esto.
+      final ok = await _ch.invokeMethod<bool>('startKeepAlive') ?? false;
+      lastError = ok
+          ? null
+          : 'No se pudo activar el servicio en segundo plano: el '
+              'servidor funcionará con la app abierta, pero Android '
+              'podría detenerlo al salir.';
+    } catch (e) {
+      lastError = 'No se pudo activar el servicio en segundo plano: $e';
     }
   }
 

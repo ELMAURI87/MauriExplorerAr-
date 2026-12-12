@@ -142,9 +142,23 @@ class _SearchState extends State<SearchScreen> {
   _DateFilter dateFilter = _DateFilter.any;
   String locationFilter = ''; // prefijo de ruta, '' = todas
 
-  String get _root => globalScope
-      ? kStorageRoot
-      : (folderScope ?? widget.currentFolder ?? kStorageRoot);
+  String get _root =>
+      folderScope ?? widget.currentFolder ?? kStorageRoot;
+
+  /// Raíces del ámbito: global = todas las unidades (interno y SD/USB),
+  /// no solo la memoria interna.
+  Future<List<String>> _scopeRoots() async {
+    if (!globalScope) return [_root];
+    final roots = await storageRoots();
+    final out = <String>[];
+    for (final (path, label) in roots) {
+      if (label == 'Descargas') continue;
+      if (!out.contains(path)) out.add(path);
+    }
+    return out.isEmpty ? [kStorageRoot] : out;
+  }
+
+  String _cacheKey(List<String> roots) => roots.join('|');
 
   @override
   void initState() {
@@ -162,10 +176,12 @@ class _SearchState extends State<SearchScreen> {
   }
 
   Future<void> _loadCacheThenBuild() async {
+    final roots = await _scopeRoots();
+    final key = _cacheKey(roots);
     final store = await Store.load();
-    final cache = store['searchIndex'] as Map<String, dynamic>?;
-    var fresh = false;
-    if (cache != null && cache['root'] == _root) {
+    final caches = (store['searchIndexes'] as Map?)?.cast<String, dynamic>();
+    final cache = caches?[key] as Map<String, dynamic>?;
+    if (cache != null) {
       final entries = (cache['entries'] as List?) ?? [];
       index = entries.map((e) {
         final l = (e as List).cast<dynamic>();
@@ -173,26 +189,30 @@ class _SearchState extends State<SearchScreen> {
             (l[2] as num).toInt(), l[3] == 1);
       }).toList();
       final builtAt = (cache['builtAt'] as num?)?.toInt() ?? 0;
-      final age = DateTime.now().millisecondsSinceEpoch - builtAt;
-      fresh = age < 6 * 60 * 60 * 1000;
-      indexInfo = 'Índice en caché: ${index.length} elementos';
+      final ageMin =
+          (DateTime.now().millisecondsSinceEpoch - builtAt) ~/ 60000;
+      indexInfo = 'Índice en caché (hace $ageMin min): ${index.length} '
+          'elementos · actualizando…';
       _applyFilters();
       if (mounted) setState(() {});
     }
-    // Reconstruir siempre en segundo plano si la caché no es reciente;
-    // los resultados se actualizan en tiempo real mientras escanea.
-    if (!fresh) _buildIndex();
+    // Reconstruir siempre en segundo plano: la caché da resultados al
+    // instante y el escaneo los pone al día (antes una caché de menos
+    // de 6 h ocultaba los archivos nuevos).
+    _buildIndex();
   }
 
   Future<void> _buildIndex() async {
     final generation = ++_buildGeneration;
-    final root = _root;
+    final roots = await _scopeRoots();
+    final root = _cacheKey(roots);
+    if (!mounted) return;
     setState(() {
       building = true;
       scanned = 0;
     });
     final fresh = <_Idx>[];
-    final stack = <String>[root];
+    final stack = <String>[...roots];
     const cap = 60000;
     while (stack.isNotEmpty && fresh.length < cap) {
       if (generation != _buildGeneration || !mounted) return;
@@ -231,22 +251,30 @@ class _SearchState extends State<SearchScreen> {
       indexInfo = 'Índice: ${index.length} elementos'
           '${fresh.length >= cap ? ' (límite alcanzado)' : ''}';
     });
-    // Guardar caché en Store (compacta: [ruta, tamaño, fecha, esCarpeta]).
+    // Guardar caché en Store por ámbito (compacta: [ruta, tamaño,
+    // fecha, esCarpeta]); alternar Global/Carpeta no borra la otra.
     try {
       final store = await Store.load();
-      store['searchIndex'] = {
+      final caches =
+          (store['searchIndexes'] as Map?)?.cast<String, dynamic>() ?? {};
+      caches[root] = {
         'root': root,
         'builtAt': DateTime.now().millisecondsSinceEpoch,
         'entries': fresh
             .map((e) => [e.path, e.size, e.modifiedMs, e.isDir ? 1 : 0])
             .toList(),
       };
+      store['searchIndexes'] = caches;
       await Store.save(store);
     } catch (_) {}
   }
 
+  Map<String, int> _dirSizes = {};
+
   bool _matches(_Idx e) {
-    if (locationFilter.isNotEmpty && !e.path.startsWith(locationFilter)) {
+    if (locationFilter.isNotEmpty &&
+        e.path != locationFilter &&
+        !e.path.startsWith('$locationFilter/')) {
       return false;
     }
     switch (typeFilter) {
@@ -274,25 +302,27 @@ class _SearchState extends State<SearchScreen> {
         if (!e.isDir) return false;
         break;
     }
-    if (!e.isDir) {
+    {
+      // El filtro de tamaño también aplica a carpetas (tamaño según índice).
+      final effSize = e.isDir ? (_dirSizes[e.path] ?? 0) : e.size;
       switch (sizeFilter) {
         case _SizeFilter.any:
           break;
         case _SizeFilter.small:
-          if (e.size >= 1024 * 1024) return false;
+          if (effSize >= 1024 * 1024) return false;
           break;
         case _SizeFilter.medium:
-          if (e.size < 1024 * 1024 || e.size >= 10 * 1024 * 1024) {
+          if (effSize < 1024 * 1024 || effSize >= 10 * 1024 * 1024) {
             return false;
           }
           break;
         case _SizeFilter.large:
-          if (e.size < 10 * 1024 * 1024 || e.size >= 100 * 1024 * 1024) {
+          if (effSize < 10 * 1024 * 1024 || effSize >= 100 * 1024 * 1024) {
             return false;
           }
           break;
         case _SizeFilter.huge:
-          if (e.size < 100 * 1024 * 1024) return false;
+          if (effSize < 100 * 1024 * 1024) return false;
           break;
       }
     }
@@ -318,6 +348,15 @@ class _SearchState extends State<SearchScreen> {
   }
 
   void _applyFilters() {
+    _dirSizes = {};
+    for (final x in index) {
+      if (x.isDir) continue;
+      var parent = x.path;
+      while (parent.contains('/')) {
+        parent = parent.substring(0, parent.lastIndexOf('/'));
+        _dirSizes[parent] = (_dirSizes[parent] ?? 0) + x.size;
+      }
+    }
     final q = query.toLowerCase();
     results = index.where(_matches).toList();
     results.sort((a, b) {
@@ -366,7 +405,22 @@ class _SearchState extends State<SearchScreen> {
     if (isBrowsableArchive(e.path) || isUnsupportedArchive(e.path)) {
       viewer = ArchiveScreen(path: e.path);
     } else if (imageExts.contains(e.ext)) {
-      viewer = ImageViewer(items: [item], index: 0);
+      final parent = File(e.path).parent.path;
+      final siblings = index
+          .where((x) =>
+              !x.isDir &&
+              imageExts.contains(x.ext) &&
+              File(x.path).parent.path == parent)
+          .toList()
+        ..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+      final items = <FileItem>[];
+      for (final x in siblings) {
+        final it = await _toItem(x);
+        if (it != null) items.add(it);
+      }
+      if (items.isEmpty) items.add(item);
+      final at = items.indexWhere((x) => x.path == e.path);
+      viewer = ImageViewer(items: items, index: at < 0 ? 0 : at);
     } else if (videoExts.contains(e.ext)) {
       viewer = VideoViewer(item: item);
     } else if (audioExts.contains(e.ext)) {
@@ -392,7 +446,7 @@ class _SearchState extends State<SearchScreen> {
   }
 
   List<String> _targets(_Idx e) =>
-      selected.isNotEmpty ? selected.toList() : [e.path];
+      selected.contains(e.path) ? selected.toList() : [e.path];
 
   /// Menú completo, igual que en Descargas/explorador.
   Future<void> _menu(_Idx e) async {
@@ -406,7 +460,8 @@ class _SearchState extends State<SearchScreen> {
         title: multi ? '${targets.length} elementos' : e.name,
         subtitle: multi ? null : e.path,
         children: [
-          _mi(c, Icons.open_in_new, 'Abrir', () => _open(e)),
+          _mi(c, Icons.open_in_new, multi ? 'Abrir este' : 'Abrir',
+              () => _open(e)),
           _mi(c, Icons.apps, 'Abrir con…',
               () => Native.openWith(e.path, '*/*')),
           _mi(c, Icons.copy, 'Copiar', () => _copyMove(targets, move: false)),
@@ -420,7 +475,8 @@ class _SearchState extends State<SearchScreen> {
             final zip = await compressToZip(context, targets);
             if (zip != null) _buildIndex();
           }),
-          _mi(c, Icons.info, 'Propiedades', () => _props(e)),
+          _mi(c, Icons.info,
+              multi ? 'Propiedades de este' : 'Propiedades', () => _props(e)),
           _mi(c, Icons.folder_open, 'Ir a su carpeta', () {
             Navigator.push(
                 context,
@@ -487,12 +543,14 @@ class _SearchState extends State<SearchScreen> {
       }
       onProgress(1, 'Listo');
     });
-    if (ok) {
-      setState(() => selected.clear());
-      _msg('${move ? 'Movidos' : 'Copiados'} $done de ${targets.length} a $dest'
-          '${errors > 0 ? ' · $errors con error' : ''}');
-      _buildIndex();
-    }
+    if (done > 0) setState(() => selected.clear());
+    _msg(ok
+        ? '${move ? 'Movidos' : 'Copiados'} $done de ${targets.length} a $dest'
+            '${errors > 0 ? ' · $errors con error' : ''}'
+        : 'Cancelado: $done de ${targets.length} '
+            '${move ? 'movidos' : 'copiados'}'
+            '${errors > 0 ? ' · $errors con error' : ''}');
+    _buildIndex();
   }
 
   Future<void> _delete(List<String> targets) async {
@@ -513,17 +571,25 @@ class _SearchState extends State<SearchScreen> {
       ),
     );
     if (ok != true) return;
+    final removed = <String>[];
+    var failed = 0;
     for (final p in targets) {
       try {
         await trashEntity(p);
-      } catch (_) {}
+        removed.add(p);
+      } catch (_) {
+        failed++;
+      }
     }
     setState(() {
-      selected.clear();
-      index.removeWhere((e) => targets.contains(e.path));
+      selected.removeAll(removed);
+      index.removeWhere((e) => removed.contains(e.path));
       _applyFilters();
     });
-    _msg('Movido a la papelera');
+    _msg(failed == 0
+        ? '${removed.length} elemento(s) movidos a la papelera'
+        : '${removed.length} de ${targets.length} movidos a la papelera · '
+            '$failed con error');
   }
 
   Future<void> _rename(_Idx e) async {
@@ -545,13 +611,22 @@ class _SearchState extends State<SearchScreen> {
     );
     final name = ctrl.text.trim();
     if (ok != true || name.isEmpty || name == e.name) return;
+    if (name.contains('/') || name.contains('\\') || name == '.' || name == '..') {
+      _msg('Nombre no válido: usa un solo nombre, sin /');
+      return;
+    }
+    final dest = '${File(e.path).parent.path}/$name';
+    if (await FileSystemEntity.type(dest) != FileSystemEntityType.notFound) {
+      _msg('Ya existe un elemento con ese nombre en la carpeta');
+      return;
+    }
     try {
-      final dest = '${File(e.path).parent.path}/$name';
       if (e.isDir) {
         await Directory(e.path).rename(dest);
       } else {
         await File(e.path).rename(dest);
       }
+      if (selected.remove(e.path)) selected.add(dest);
       _buildIndex();
     } catch (err) {
       _msg('No se pudo renombrar: $err');
@@ -739,7 +814,7 @@ class _SearchState extends State<SearchScreen> {
           padding: const EdgeInsets.fromLTRB(12, 12, 12, 6),
           child: TextField(
             controller: queryCtrl,
-            autofocus: true,
+            autofocus: MediaQuery.sizeOf(context).width < 900,
             decoration: InputDecoration(
               prefixIcon: const Icon(Icons.search, color: kCyan),
               hintText: 'Buscar archivos y carpetas…',
@@ -748,6 +823,7 @@ class _SearchState extends State<SearchScreen> {
                   : IconButton(
                       icon: const Icon(Icons.clear),
                       onPressed: () {
+                        _debounce?.cancel();
                         queryCtrl.clear();
                         query = '';
                         _applyFilters();
@@ -782,12 +858,11 @@ class _SearchState extends State<SearchScreen> {
                   : 'En ${folderScope!.split('/').last}'),
               selected: !globalScope,
               onSelected: (_) async {
-                if (folderScope == null) {
-                  final picked =
-                      await pickFolder(context, title: 'Buscar en carpeta…');
-                  if (picked == null) return;
-                  folderScope = picked;
-                }
+                final picked = await pickFolder(context,
+                    initial: folderScope ?? kStorageRoot,
+                    title: 'Buscar en carpeta…');
+                if (picked == null) return;
+                folderScope = picked;
                 setState(() => globalScope = false);
                 _loadCacheThenBuild();
               },
@@ -841,9 +916,9 @@ class _SearchState extends State<SearchScreen> {
                       child: const Text('Cerrar'))],
                 ));
               }),
-              SelAction(Icons.select_all, 'Seleccionar todo',
-                  () => setState(() =>
-                      selected.addAll(results.map((e) => e.path))),
+              SelAction(Icons.select_all, 'Seleccionar mostrados',
+                  () => setState(
+                      () => selected.addAll(shown.map((e) => e.path))),
                   color: kGreen),
             ],
           ),
@@ -862,9 +937,29 @@ class _SearchState extends State<SearchScreen> {
         Expanded(
           child: shown.isEmpty
               ? Center(
-                  child: Text(building
-                      ? 'Indexando y buscando…'
-                      : 'Sin resultados. Prueba otro texto o quita filtros.'))
+                  child: Padding(
+                    padding: const EdgeInsets.all(24),
+                    child: Column(mainAxisSize: MainAxisSize.min, children: [
+                      Text(
+                        building
+                            ? 'Indexando y buscando…'
+                            : index.isEmpty
+                                ? 'El índice está vacío. Puede faltar el '
+                                    'permiso de acceso a todos los archivos.'
+                                : 'Sin resultados. Prueba otro texto o '
+                                    'quita filtros.',
+                        textAlign: TextAlign.center,
+                      ),
+                      if (!building && index.isEmpty) ...[
+                        const SizedBox(height: 14),
+                        FilledButton.icon(
+                          icon: const Icon(Icons.refresh),
+                          label: const Text('Reconstruir índice'),
+                          onPressed: _buildIndex,
+                        ),
+                      ],
+                    ]),
+                  ))
               : ListView.builder(
                   cacheExtent: 900,
                   addAutomaticKeepAlives: false,
@@ -887,6 +982,7 @@ class _SearchState extends State<SearchScreen> {
                         },
                         onLong: () {
                           if (!sel) setState(() => selected.add(e.path));
+                          _menu(e);
                         },
                         child: Row(children: [
                           FileThumb(
@@ -922,9 +1018,11 @@ class _SearchState extends State<SearchScreen> {
                           ),
                           if (sel)
                             const Icon(Icons.check_circle, color: kGreen),
-                          IconButton(
-                            icon: const Icon(Icons.more_vert),
-                            onPressed: () => _menu(e),
+                          ExcludeFocus(
+                            child: IconButton(
+                              icon: const Icon(Icons.more_vert),
+                              onPressed: () => _menu(e),
+                            ),
                           ),
                         ]),
                       ),

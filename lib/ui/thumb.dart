@@ -23,9 +23,15 @@ class _ThumbCache {
   static int _running = 0;
   static final _waiters = <Completer<void>>[];
 
+  static final _done = <String, Future<Uint8List?>>{};
+
   static Future<Uint8List?> get(String path, int modifiedMs, int size) {
     final key = '$path|$modifiedMs|$size';
-    if (_mem.containsKey(key)) return Future.value(_mem[key]);
+    // Misma instancia siempre: un Future.value nuevo en cada build
+    // re-suscribía el FutureBuilder de cada miniatura visible.
+    if (_mem.containsKey(key)) {
+      return _done.putIfAbsent(key, () => Future.value(_mem[key]));
+    }
     return _pending.putIfAbsent(key, () async {
       while (_running >= 4) {
         final c = Completer<void>();

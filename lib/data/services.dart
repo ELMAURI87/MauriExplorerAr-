@@ -8,7 +8,17 @@ class Native {
   static Future<List<String>> volumes() async => (await _c.invokeMethod<List>('volumes'))?.cast<String>() ?? ['/storage/emulated/0'];
   static Future<void> installApk(String p) => _c.invokeMethod('installApk', {'path': p});
   static Future<Map<String,dynamic>> apkInfo(String p) async => Map<String,dynamic>.from(await _c.invokeMethod('apkInfo', {'path': p}) ?? {});
-  static Future<void> openWith(String p, String mime) => _c.invokeMethod('openWith', {'path': p, 'mime': mime});
+  static Future<bool> openWith(String p, String mime) async =>
+      await _c.invokeMethod<bool>('openWith', {'path': p, 'mime': mime}) ?? false;
+
+  /// Abre un enlace no web (tel:, mailto:, sms:, geo:) con su app.
+  static Future<bool> openUrl(String url) async {
+    try {
+      return await _c.invokeMethod<bool>('openUrl', {'url': url}) ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
   /// BIBLIOTECA: rutas reales vía MediaStore nativo (kind: images, video,
   /// audio, documents, apk, compressed, recent), fecha descendente.
   static Future<List<Map<String,dynamic>>> mediaFiles(String kind, {int limit=800}) async {
@@ -22,8 +32,21 @@ class Native {
   static Future<Uint8List?> thumbnail(String path) async =>
       await _c.invokeMethod<Uint8List>('thumbnail', {'path': path});
 }
+/// Raíz del almacenamiento primario real (usuario 0 en casi todos,
+/// pero en multiusuario/perfil de trabajo puede ser emulated/10).
+/// Se fija al arrancar desde Native.volumes(); antes todo apuntaba
+/// fijo a emulated/0 y favoritos/papelera caían en otro usuario.
+String primaryRoot = '/storage/emulated/0';
+Future<void> initPrimaryRoot() async {
+  try {
+    for (final v in await Native.volumes()) {
+      if (v.startsWith('/storage/emulated/')) { primaryRoot = v; break; }
+    }
+  } catch (_) {}
+}
+
 class Store {
-  static File get _f => File('/storage/emulated/0/.MauriExplorerAr/store.json');
+  static File get _f => File('$primaryRoot/.MauriExplorerAr/store.json');
   static Future<Map<String,dynamic>> load() async { try { return jsonDecode(await _f.readAsString()); } catch(_) { return {}; } }
   static Future<void> save(Map<String,dynamic> m) async { await _f.parent.create(recursive:true); await _f.writeAsString(jsonEncode(m)); }
 }
@@ -46,8 +69,8 @@ Future<List<FileItem>> listDir(String path, {bool hidden=false, SortMode sort=So
 /// Raíces navegables: almacenamiento interno + SD/USB detectados.
 /// Devuelve pares (ruta, etiqueta). Incluye Descargas como acceso.
 Future<List<(String,String)>> storageRoots() async {
-  final out=<(String,String)>[('/storage/emulated/0','Interno')];
-  final seen={'/storage/emulated/0'};
+  final out=<(String,String)>[(primaryRoot,'Interno')];
+  final seen={primaryRoot};
   try {
     for(final v in await Native.volumes()){
       if(v.isEmpty || !seen.add(v)) continue;
@@ -62,38 +85,61 @@ Future<List<(String,String)>> storageRoots() async {
       }
     }
   } catch(_){}
-  out.add(('/storage/emulated/0/Download','Descargas'));
+  out.add(('$primaryRoot/Download','Descargas'));
   return out;
 }
 /// ¿[path] es [root] o está dentro de [root]?
 bool isInside(String path, String root) =>
     path==root || path.startsWith('$root/');
-Future<void> copyEntity(String src, String dstDir) async {
+/// Copia por trozos (cancelable a mitad de un archivo grande) y
+/// devuelve la ruta real creada (puede llevar sufijo si había choque).
+Future<String> copyEntity(String src, String dstDir,
+    {bool Function()? isCancelled}) async {
   if (isInside(dstDir, src)) {
     throw ArgumentError('No se puede copiar una carpeta dentro de sí misma');
   }
   final name = src.split('/').last;
   final dst = await _uniquePath(dstDir, name);
+  Future<void> copyFile(String from, String to) async {
+    final sink = File(to).openWrite();
+    try {
+      await for (final chunk in File(from).openRead()) {
+        if (isCancelled?.call() == true) {
+          await sink.close();
+          try { await File(to).delete(); } catch (_) {}
+          throw StateError('cancelado');
+        }
+        sink.add(chunk);
+      }
+      await sink.close();
+    } catch (e) {
+      try { await sink.close(); } catch (_) {}
+      rethrow;
+    }
+  }
   if (await FileSystemEntity.isDirectory(src)) {
     await Directory(dst).create(recursive:true);
     await for (final e in Directory(src).list(recursive:true)) {
       final rel = e.path.substring(src.length);
       if (e is Directory) await Directory('$dst$rel').create(recursive:true);
-      else if (e is File) { await File('$dst$rel').parent.create(recursive:true); await e.copy('$dst$rel'); }
+      else if (e is File) { await File('$dst$rel').parent.create(recursive:true); await copyFile(e.path, '$dst$rel'); }
     }
-  } else { await File(src).copy(dst); }
+  } else { await copyFile(src, dst); }
+  return dst;
 }
-Future<void> moveEntity(String src, String dstDir) async {
+/// Mueve y devuelve la ruta final real.
+Future<String> moveEntity(String src, String dstDir,
+    {bool Function()? isCancelled}) async {
   if (isInside(dstDir, src)) {
     throw ArgumentError('No se puede mover una carpeta dentro de sí misma');
   }
-  if (File(src).parent.path == dstDir) return; // ya está ahí
+  if (File(src).parent.path == dstDir) return src; // ya está ahí
   final dst = await _uniquePath(dstDir, src.split('/').last);
-  try { await FileSystemEntity.isDirectory(src) ? await Directory(src).rename(dst) : await File(src).rename(dst); }
-  catch(_) { await copyEntity(src, dstDir); await deleteEntity(src); }
+  try { await FileSystemEntity.isDirectory(src) ? await Directory(src).rename(dst) : await File(src).rename(dst); return dst; }
+  catch(_) { final real = await copyEntity(src, dstDir, isCancelled: isCancelled); await deleteEntity(src); return real; }
 }
 Future<void> deleteEntity(String p) async { if (await FileSystemEntity.isDirectory(p)) await Directory(p).delete(recursive:true); else await File(p).delete(); }
-const kTrashDir = '/storage/emulated/0/.MauriExplorerAr/Papelera';
+String get kTrashDir => '$primaryRoot/.MauriExplorerAr/Papelera';
 Future<String> _uniquePath(String dir, String name) async {
   var dst='$dir/$name'; var i=1;
   final dot=name.lastIndexOf('.');
@@ -102,33 +148,52 @@ Future<String> _uniquePath(String dir, String name) async {
   return dst;
 }
 /// Mueve a la Papelera guardando el origen para poder restaurar.
-Future<void> trashEntity(String p) async {
+/// Devuelve (ruta en papelera, origenGuardado). Si el metadato no se
+/// puede escribir, se intenta un sidecar junto al archivo; si tampoco,
+/// origenGuardado=false y la UI avisa (antes caía en Descargas sin decir).
+Future<(String,bool)> trashEntity(String p) async {
   final trash=Directory(kTrashDir); await trash.create(recursive:true);
-  final name=p.split('/').last;
-  final dst=await _uniquePath(trash.path,name);
-  try { await FileSystemEntity.isDirectory(p) ? await Directory(p).rename(dst) : await File(p).rename(dst); }
-  catch(_) { await copyEntity(p, trash.path); await deleteEntity(p); }
+  String dst;
+  try {
+    dst=await _uniquePath(trash.path,p.split('/').last);
+    await FileSystemEntity.isDirectory(p) ? await Directory(p).rename(dst) : await File(p).rename(dst);
+  } catch(_) { dst = await copyEntity(p, trash.path); await deleteEntity(p); }
+  final metaJson=jsonEncode({'origin':p,'deleted':DateTime.now().toIso8601String()});
+  var saved=false;
   try { final meta=Directory('$kTrashDir/.meta'); await meta.create(recursive:true);
-    await File('${meta.path}/${dst.split('/').last}.json').writeAsString(jsonEncode({'origin':p,'deleted':DateTime.now().toIso8601String()})); } catch(_){}
+    await File('${meta.path}/${dst.split('/').last}.json').writeAsString(metaJson); saved=true; } catch(_){}
+  if(!saved){ try { await File('$dst.maurimeta.json').writeAsString(metaJson); saved=true; } catch(_){} }
+  return (dst, saved);
 }
 /// Restaura un elemento de la Papelera a su carpeta de origen
 /// (o a Descargas si no consta el origen). Devuelve la ruta final.
 Future<String> restoreFromTrash(String p) async {
-  String origin='/storage/emulated/0/Download/${p.split('/').last}';
+  String origin='$primaryRoot/Download/${p.split('/').last}';
   final meta=File('$kTrashDir/.meta/${p.split('/').last}.json');
-  try { final m=jsonDecode(await meta.readAsString()); if(m['origin'] is String) origin=m['origin']; } catch(_){}
+  final sidecar=File('$p.maurimeta.json');
+  var found=false;
+  try { final m=jsonDecode(await meta.readAsString()); if(m['origin'] is String){ origin=m['origin']; found=true; } } catch(_){}
+  if(!found){ try { final m=jsonDecode(await sidecar.readAsString()); if(m['origin'] is String) origin=m['origin']; } catch(_){} }
   final dir=File(origin).parent.path; await Directory(dir).create(recursive:true);
-  final dst=await _uniquePath(dir, origin.split('/').last);
-  try { await FileSystemEntity.isDirectory(p) ? await Directory(p).rename(dst) : await File(p).rename(dst); }
-  catch(_) { await copyEntity(p, dir); await deleteEntity(p); }
+  String dst;
+  try {
+    dst=await _uniquePath(dir, origin.split('/').last);
+    await FileSystemEntity.isDirectory(p) ? await Directory(p).rename(dst) : await File(p).rename(dst);
+  } catch(_) { dst = await copyEntity(p, dir); await deleteEntity(p); }
   try { await meta.delete(); } catch(_){}
+  try { await sidecar.delete(); } catch(_){}
   return dst;
 }
 Future<void> deleteFromTrash(String p) async {
   await deleteEntity(p);
   try { await File('$kTrashDir/.meta/${p.split('/').last}.json').delete(); } catch(_){}
+  try { await File('$p.maurimeta.json').delete(); } catch(_){}
 }
-Future<void> emptyTrash() async {
-  final d=Directory(kTrashDir); if(!await d.exists()) return;
-  await for(final e in d.list()){ try{ await deleteEntity(e.path); }catch(_){} }
+/// Vacía contando aciertos y errores (antes la UI siempre decía
+/// «Papelera vaciada» aunque hubieran fallado elementos).
+Future<(int,int)> emptyTrash() async {
+  final d=Directory(kTrashDir); if(!await d.exists()) return (0,0);
+  var done=0, errors=0;
+  await for(final e in d.list()){ try{ await deleteEntity(e.path); done++; }catch(_){ errors++; } }
+  return (done, errors);
 }

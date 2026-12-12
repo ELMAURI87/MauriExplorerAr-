@@ -61,6 +61,7 @@ class _Tab {
   String url = _kStartUrl;
   String title = 'Inicio';
   int progress = 0;
+  String? error;
 }
 
 class _Download {
@@ -95,6 +96,8 @@ class _BrowserState extends State<BrowserScreen> {
   List<Map<String, dynamic>> favs = [];
   List<Map<String, dynamic>> history = [];
   final List<_Download> downloads = [];
+  final ValueNotifier<int> _dlTick = ValueNotifier(0);
+  Future<void> _saveChain = Future.value();
 
   _Tab get tab => tabs[current];
   bool get _isFav => favs.any((f) => f['url'] == tab.url);
@@ -102,12 +105,26 @@ class _BrowserState extends State<BrowserScreen> {
   @override
   void initState() {
     super.initState();
-    _loadStore();
+    _init();
+  }
+
+  Future<void> _init() async {
+    // Cargar favoritos/historial ANTES de crear la primera pestaña:
+    // antes la página de inicio nacía sin favoritos.
+    await _loadStore();
+    if (!mounted) return;
     _newTab(url: widget.initialUrl, switchTo: true);
   }
 
   @override
   void dispose() {
+    // Cancelar descargas activas al salir (antes seguían huérfanas).
+    for (final d in downloads) {
+      if (!d.finished) {
+        d.cancelled = true;
+        d.client?.close(force: true);
+      }
+    }
     urlCtrl.dispose();
     urlFocus.dispose();
     super.dispose();
@@ -123,21 +140,45 @@ class _BrowserState extends State<BrowserScreen> {
       history = ((store['browserHistory'] as List?) ?? [])
           .cast<Map<String, dynamic>>()
           .toList();
+      // Descargas anteriores guardadas (antes se escribían y nunca se leían).
+      final saved = ((store['browserDownloads'] as List?) ?? [])
+          .cast<Map<String, dynamic>>();
+      for (final m in saved) {
+        final d = _Download('${m['name'] ?? 'archivo'}', '${m['url'] ?? ''}')
+          ..finished = true
+          ..ok = true
+          ..savedPath = m['path'] as String?;
+        downloads.add(d);
+      }
     });
   }
 
-  Future<void> _saveStore() async {
-    final store = await Store.load();
-    store['browserFavs'] = favs;
-    store['browserHistory'] = history.take(200).toList();
-    await Store.save(store);
+  Future<void> _saveStore() {
+    // Serializar guardados: historial y favoritos no se pisan.
+    _saveChain = _saveChain.then((_) async {
+      final store = await Store.load();
+      store['browserFavs'] = favs;
+      store['browserHistory'] = history.take(200).toList();
+      await Store.save(store);
+    });
+    return _saveChain;
   }
 
+  String _escHtml(String t) => t
+      .replaceAll('&', '&amp;')
+      .replaceAll('<', '&lt;')
+      .replaceAll('>', '&gt;')
+      .replaceAll('"', '&quot;');
+
   String _startPageHtml() {
-    final favLinks = favs
-        .map((f) =>
-            '<a class="fav" href="${f['url']}">${f['title'] ?? f['url']}</a>')
-        .join();
+    final favLinks = favs.where((f) {
+      final u = '${f['url'] ?? ''}';
+      return u.startsWith('http://') || u.startsWith('https://');
+    }).map((f) {
+      final url = '${f['url']}'.replaceAll('"', '%22');
+      final title = _escHtml('${f['title'] ?? f['url']}');
+      return '<a class="fav" href="$url">$title</a>';
+    }).join();
     return '''<!DOCTYPE html><html lang="es"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <style>
@@ -162,6 +203,7 @@ padding:13px 16px;margin:8px 0;color:#fff;text-decoration:none}
     final t = _Tab();
     t.controller = WebViewController()
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
+      ..setUserAgent(desktopMode ? _kDesktopUa : null)
       ..setBackgroundColor(kBg)
       ..addJavaScriptChannel('MauriCtx',
           onMessageReceived: (msg) => _onLinkLongPress(msg.message))
@@ -172,6 +214,7 @@ padding:13px 16px;margin:8px 0;color:#fff;text-decoration:none}
         },
         onPageStarted: (url) {
           t.url = url;
+          t.error = null;
           if (mounted && tab == t && !urlFocus.hasFocus) {
             urlCtrl.text = url == _kStartUrl ? '' : url;
             setState(() {});
@@ -191,12 +234,15 @@ padding:13px 16px;margin:8px 0;color:#fff;text-decoration:none}
           final uri = Uri.tryParse(url);
           if (uri == null) return NavigationDecision.prevent;
           if (uri.scheme != 'http' && uri.scheme != 'https') {
-            if (url != _kStartUrl && !url.startsWith('about:')) {
-              _msg('Enlace no web: $url');
+            if (url.startsWith('about:')) return NavigationDecision.navigate;
+            if (const {'tel', 'mailto', 'sms', 'geo'}.contains(uri.scheme)) {
+              Native.openUrl(url).then((ok) {
+                if (!ok) _msg('Ninguna app puede abrir ese enlace');
+              });
+            } else if (url != _kStartUrl) {
+              _msg('Enlace no web bloqueado (${uri.scheme})');
             }
-            return url.startsWith('about:')
-                ? NavigationDecision.navigate
-                : NavigationDecision.prevent;
+            return NavigationDecision.prevent;
           }
           final ext = uri.path.contains('.')
               ? uri.path.split('.').last.toLowerCase()
@@ -209,7 +255,8 @@ padding:13px 16px;margin:8px 0;color:#fff;text-decoration:none}
         },
         onWebResourceError: (error) {
           if (error.isForMainFrame == true && mounted) {
-            _msg('Error cargando la página: ${error.description}');
+            setState(() => t.error =
+                'No se pudo cargar la página.\n${error.description}');
           }
         },
       ));
@@ -282,6 +329,10 @@ padding:13px 16px;margin:8px 0;color:#fff;text-decoration:none}
   }
 
   void _newTab({String? url, bool switchTo = false}) {
+    if (tabs.length >= 10) {
+      _msg('Máximo 10 pestañas: cierra alguna para abrir otra');
+      return;
+    }
     final t = _makeTab();
     setState(() {
       tabs.add(t);
@@ -308,6 +359,7 @@ padding:13px 16px;margin:8px 0;color:#fff;text-decoration:none}
     }
     setState(() {
       tabs.removeAt(index);
+      if (index < current) current--;
       if (current >= tabs.length) current = tabs.length - 1;
     });
     _syncUrlBar();
@@ -319,11 +371,16 @@ padding:13px 16px;margin:8px 0;color:#fff;text-decoration:none}
 
   String _normalize(String input) {
     final text = input.trim();
-    if (text.startsWith('http://') || text.startsWith('https://')) return text;
+    final lower = text.toLowerCase();
+    if (lower.startsWith('http://') || lower.startsWith('https://')) {
+      return text;
+    }
     final looksLikeDomain = !text.contains(' ') &&
-        text.contains('.') &&
-        RegExp(r'^[\w-]+(\.[\w-]+)+([/?#].*)?$').hasMatch(text);
-    if (looksLikeDomain) return 'https://$text';
+        RegExp(r'^[\w-]+(\.[\w-]+)*(:\d{1,5})?([/?#].*)?$').hasMatch(text) &&
+        (text.contains('.') || lower.startsWith('localhost'));
+    if (looksLikeDomain) {
+      return lower.startsWith('localhost') ? 'http://$text' : 'https://$text';
+    }
     return 'https://duckduckgo.com/?q=${Uri.encodeQueryComponent(text)}';
   }
 
@@ -340,20 +397,28 @@ padding:13px 16px;margin:8px 0;color:#fff;text-decoration:none}
     }
   }
 
+  String _sanitizeName(String name) {
+    var n = name.split('/').last.split('\\').last.trim();
+    if (n.isEmpty || n == '.' || n == '..') {
+      n = 'descarga-${DateTime.now().millisecondsSinceEpoch}';
+    }
+    return n;
+  }
+
   String _downloadName(String url, HttpHeaders? headers) {
     final disposition = headers?.value('content-disposition');
     if (disposition != null) {
       final m = RegExp(r'filename\*?=(?:UTF-8..)?"?([^";]+)"?')
           .firstMatch(disposition);
       if (m != null && m.group(1)!.trim().isNotEmpty) {
-        return Uri.decodeComponent(m.group(1)!.trim());
+        return _sanitizeName(Uri.decodeComponent(m.group(1)!.trim()));
       }
     }
     final uri = Uri.parse(url);
     final last = uri.pathSegments.isNotEmpty ? uri.pathSegments.last : '';
     return last.isEmpty
         ? 'descarga-${DateTime.now().millisecondsSinceEpoch}'
-        : Uri.decodeComponent(last);
+        : _sanitizeName(Uri.decodeComponent(last));
   }
 
   Future<void> _startDownload(String url) async {
@@ -387,22 +452,33 @@ padding:13px 16px;margin:8px 0;color:#fff;text-decoration:none}
         i++;
       }
       d.savedPath = dest;
-      final sink = File(dest).openWrite();
-      await for (final chunk in resp) {
-        if (d.cancelled) {
-          await sink.close();
-          try {
-            await File(dest).delete();
-          } catch (_) {}
-          throw Exception('cancelado');
+      final part = '$dest.part';
+      final sink = File(part).openWrite();
+      try {
+        await for (final chunk in resp) {
+          if (d.cancelled) throw Exception('cancelado');
+          sink.add(chunk);
+          d.done += chunk.length;
+          _dlTick.value++;
+          if (mounted) setState(() {});
         }
-        sink.add(chunk);
-        d.done += chunk.length;
-        if (mounted) setState(() {});
+        await sink.close();
+        await File(part).rename(dest);
+      } catch (e) {
+        try {
+          await sink.close();
+        } catch (_) {}
+        try {
+          await File(part).delete();
+        } catch (_) {}
+        try {
+          await File(dest).delete();
+        } catch (_) {}
+        rethrow;
       }
-      await sink.close();
       d.finished = true;
       d.ok = true;
+      _dlTick.value++;
       _msg('Descargado: ${dest.split('/').last} '
           '(Descargas/MauriExplorerAr)');
       final store = await Store.load();
@@ -425,7 +501,40 @@ padding:13px 16px;margin:8px 0;color:#fff;text-decoration:none}
       }
     } finally {
       client.close(force: true);
+      _dlTick.value++;
       if (mounted) setState(() {});
+    }
+  }
+
+  /// Descarga el HTML de la página tal como se ve (con su sesión).
+  Future<void> _downloadPage() async {
+    if (!tab.url.startsWith('http')) {
+      _msg('Abre primero una página web');
+      return;
+    }
+    try {
+      final html = await tab.controller
+          .runJavaScriptReturningResult('document.documentElement.outerHTML');
+      final text = html is String ? html : '$html';
+      await Directory(kDownloadsDir).create(recursive: true);
+      final base = _sanitizeName(tab.title.isEmpty ? 'pagina' : tab.title);
+      var dest = '$kDownloadsDir/$base.html';
+      var i = 1;
+      while (await FileSystemEntity.type(dest) !=
+          FileSystemEntityType.notFound) {
+        dest = '$kDownloadsDir/$base ($i).html';
+        i++;
+      }
+      await File(dest).writeAsString(text);
+      final d = _Download(dest.split('/').last, tab.url)
+        ..finished = true
+        ..ok = true
+        ..savedPath = dest;
+      setState(() => downloads.insert(0, d));
+      _dlTick.value++;
+      _msg('Página guardada: ${dest.split('/').last}');
+    } catch (e) {
+      _msg('No se pudo descargar la página: $e');
     }
   }
 
@@ -454,7 +563,8 @@ padding:13px 16px;margin:8px 0;color:#fff;text-decoration:none}
       context: context,
       backgroundColor: kCard2,
       isScrollControlled: true,
-      builder: (c) => SafeArea(
+      builder: (c) => StatefulBuilder(
+        builder: (c, setSheet) => SafeArea(
         child: SizedBox(
           height: MediaQuery.of(c).size.height * 0.75,
           child: Column(children: [
@@ -474,9 +584,10 @@ padding:13px 16px;margin:8px 0;color:#fff;text-decoration:none}
                           } else {
                             favs = [];
                           }
+                          items.clear();
                         });
+                        setSheet(() {});
                         await _saveStore();
-                        if (c.mounted) Navigator.pop(c);
                       },
                     ),
             ),
@@ -503,9 +614,10 @@ padding:13px 16px;margin:8px 0;color:#fff;text-decoration:none}
                                 } else {
                                   favs.remove(item);
                                 }
+                                items.remove(item);
                               });
+                              setSheet(() {});
                               await _saveStore();
-                              if (c.mounted) Navigator.pop(c);
                             },
                           ),
                           onTap: () {
@@ -518,6 +630,7 @@ padding:13px 16px;margin:8px 0;color:#fff;text-decoration:none}
                     ),
             ),
           ]),
+        ),
         ),
       ),
     );
@@ -555,8 +668,9 @@ padding:13px 16px;margin:8px 0;color:#fff;text-decoration:none}
                           'Sin descargas en esta sesión.\n'
                           'Las anteriores están en Descargas/MauriExplorerAr.',
                           textAlign: TextAlign.center))
-                  : StatefulBuilder(
-                      builder: (c2, setSheet) => ListView.builder(
+                  : ValueListenableBuilder<int>(
+                      valueListenable: _dlTick,
+                      builder: (c2, _, __) => ListView.builder(
                         itemCount: downloads.length,
                         itemBuilder: (_, i) {
                           final d = downloads[i];
@@ -580,9 +694,19 @@ padding:13px 16px;margin:8px 0;color:#fff;text-decoration:none}
                                       : d.error != null
                                           ? 'Error: ${d.error}'
                                           : d.finished
-                                              ? 'Guardada en Descargas/MauriExplorerAr'
-                                              : '${fmtSize(d.done)} de ${fmtSize(d.total)}'),
+                                              ? 'Guardada en Descargas/MauriExplorerAr · toca para abrir'
+                                              : d.total > 0
+                                                  ? '${fmtSize(d.done)} de ${fmtSize(d.total)}'
+                                                  : '${fmtSize(d.done)} · tamaño desconocido'),
                                 ]),
+                            onTap: d.finished && d.ok && d.savedPath != null
+                                ? () async {
+                                    if (!await Native.openWith(
+                                        d.savedPath!, '*/*')) {
+                                      _msg('Ninguna app puede abrir ${d.name}');
+                                    }
+                                  }
+                                : null,
                             trailing: d.finished
                                 ? null
                                 : IconButton(
@@ -591,7 +715,7 @@ padding:13px 16px;margin:8px 0;color:#fff;text-decoration:none}
                                     onPressed: () {
                                       d.cancelled = true;
                                       d.client?.close(force: true);
-                                      setSheet(() {});
+                                      _dlTick.value++;
                                     },
                                   ),
                           );
@@ -608,7 +732,17 @@ padding:13px 16px;margin:8px 0;color:#fff;text-decoration:none}
   @override
   Widget build(BuildContext context) {
     final activeDownloads = downloads.where((d) => !d.finished).length;
-    return Scaffold(
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) async {
+        if (didPop) return;
+        if (await tab.controller.canGoBack()) {
+          await tab.controller.goBack();
+        } else if (context.mounted) {
+          Navigator.pop(context);
+        }
+      },
+      child: Scaffold(
       appBar: AppBar(
         title: const Text('Navegador'),
         actions: [
@@ -638,19 +772,17 @@ padding:13px 16px;margin:8px 0;color:#fff;text-decoration:none}
                       title: 'Historial', items: history, isHistory: true);
                   break;
                 case 'download':
-                  if (tab.url.startsWith('http')) {
-                    _startDownload(tab.url);
-                  } else {
-                    _msg('Abre primero una página web');
-                  }
+                  _downloadPage();
                   break;
                 case 'share':
                   if (tab.url.startsWith('http')) Share.share(tab.url);
                   break;
                 case 'desktop':
                   desktopMode = !desktopMode;
-                  await tab.controller
-                      .setUserAgent(desktopMode ? _kDesktopUa : null);
+                  for (final t in tabs) {
+                    await t.controller
+                        .setUserAgent(desktopMode ? _kDesktopUa : null);
+                  }
                   tab.controller.reload();
                   _msg(desktopMode
                       ? 'Modo escritorio activado'
@@ -703,8 +835,8 @@ padding:13px 16px;margin:8px 0;color:#fff;text-decoration:none}
                   return Padding(
                     padding:
                         const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
-                    child: InkWell(
-                      borderRadius: BorderRadius.circular(12),
+                    child: _TabChip(
+                      selected: selected,
                       onTap: () {
                         setState(() => current = i);
                         _syncUrlBar();
@@ -776,6 +908,7 @@ padding:13px 16px;margin:8px 0;color:#fff;text-decoration:none}
               onPressed: () {
                 if (tab.progress < 100) {
                   tab.controller.runJavaScript('window.stop()');
+                  setState(() => tab.progress = 100);
                 } else if (tab.url == _kStartUrl) {
                   tab.controller.loadHtmlString(_startPageHtml());
                 } else {
@@ -815,14 +948,83 @@ padding:13px 16px;margin:8px 0;color:#fff;text-decoration:none}
         if (tab.progress < 100)
           LinearProgressIndicator(value: tab.progress / 100, color: kCyan),
         Expanded(
-          child: IndexedStack(
-            index: current,
-            children: [
-              for (final t in tabs) WebViewWidget(controller: t.controller),
-            ],
-          ),
+          child: Stack(children: [
+            IndexedStack(
+              index: current,
+              children: [
+                for (final t in tabs) WebViewWidget(controller: t.controller),
+              ],
+            ),
+            if (tab.error != null)
+              Positioned.fill(
+                child: Container(
+                  color: kBg,
+                  padding: const EdgeInsets.all(24),
+                  child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        const Icon(Icons.cloud_off, size: 64, color: kGold),
+                        const SizedBox(height: 14),
+                        Text(tab.error!, textAlign: TextAlign.center),
+                        const SizedBox(height: 18),
+                        FilledButton.icon(
+                          icon: const Icon(Icons.refresh),
+                          label: const Text('Reintentar'),
+                          onPressed: () {
+                            setState(() => tab.error = null);
+                            tab.controller.reload();
+                          },
+                        ),
+                      ]),
+                ),
+              ),
+          ]),
         ),
       ]),
+      ),
+    );
+  }
+}
+
+/// Pestaña con foco D-pad visible (borde amarillo) para TV.
+class _TabChip extends StatefulWidget {
+  final bool selected;
+  final VoidCallback onTap;
+  final Widget child;
+  const _TabChip(
+      {required this.selected, required this.onTap, required this.child});
+  @override
+  State<_TabChip> createState() => _TabChipState();
+}
+
+class _TabChipState extends State<_TabChip> {
+  bool _focused = false;
+  @override
+  Widget build(BuildContext context) {
+    return Focus(
+      onFocusChange: (f) => setState(() => _focused = f),
+      onKeyEvent: (_, e) {
+        if (e is KeyDownEvent &&
+            (e.logicalKey == LogicalKeyboardKey.enter ||
+                e.logicalKey == LogicalKeyboardKey.select ||
+                e.logicalKey == LogicalKeyboardKey.gameButtonA)) {
+          widget.onTap();
+          return KeyEventResult.handled;
+        }
+        return KeyEventResult.ignored;
+      },
+      child: GestureDetector(
+        onTap: widget.onTap,
+        child: Container(
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(
+                color: _focused ? const Color(0xFFFFD600) : Colors.transparent,
+                width: 3),
+          ),
+          child: widget.child,
+        ),
+      ),
     );
   }
 }

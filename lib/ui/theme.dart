@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import '../domain/models.dart' as models;
 
 // ─────────────────────────────────────────────────────────────────────────────
 // MauriExplorerAr · Tema "explorador oscuro eléctrico"
@@ -376,6 +377,8 @@ class ElectricTap extends StatefulWidget {
   final Widget Function(BuildContext context, bool focused)? builder;
   final VoidCallback? onTap;
   final VoidCallback? onLongPress;
+  /// Tecla MENU del mando: si existe, abre el menú en vez de seleccionar.
+  final VoidCallback? onMenu;
   final double borderRadius;
   final Color sparkColor;
   final bool autofocus;
@@ -388,6 +391,7 @@ class ElectricTap extends StatefulWidget {
     this.builder,
     this.onTap,
     this.onLongPress,
+    this.onMenu,
     this.borderRadius = 20,
     this.sparkColor = kCyan,
     this.autofocus = false,
@@ -430,15 +434,61 @@ class _ElectricTapState extends State<ElectricTap> with SingleTickerProviderStat
     _fx.forward(from: 0);
   }
 
+  DateTime? _okDownAt;
+  bool _longFired = false;
+  bool _isOk(LogicalKeyboardKey k) =>
+      k == LogicalKeyboardKey.enter ||
+      k == LogicalKeyboardKey.numpadEnter ||
+      k == LogicalKeyboardKey.select ||
+      k == LogicalKeyboardKey.space ||
+      k == LogicalKeyboardKey.gameButtonA;
+  // D-pad: OK corto = tocar; OK mantenido (>=600 ms) o tecla de menú
+  // contextual = pulsación larga (antes en TV no había forma de
+  // seleccionar con el mando: el OK siempre disparaba onTap al bajar).
   KeyEventResult _onKey(FocusNode node, KeyEvent event) {
-    if (event is KeyDownEvent &&
-        (event.logicalKey == LogicalKeyboardKey.enter ||
-            event.logicalKey == LogicalKeyboardKey.numpadEnter ||
-            event.logicalKey == LogicalKeyboardKey.select ||
-            event.logicalKey == LogicalKeyboardKey.space ||
-            event.logicalKey == LogicalKeyboardKey.gameButtonA)) {
-      _discharge(Offset(_size.width / 2, _size.height / 2));
-      widget.onTap?.call();
+    if (event.logicalKey == LogicalKeyboardKey.contextMenu &&
+        event is KeyDownEvent) {
+      final action = widget.onMenu ?? widget.onLongPress;
+      if (action != null) {
+        _discharge(Offset(_size.width / 2, _size.height / 2));
+        action.call();
+        return KeyEventResult.handled;
+      }
+    }
+    if (!_isOk(event.logicalKey)) return KeyEventResult.ignored;
+    if (event is KeyDownEvent) {
+      _okDownAt = DateTime.now();
+      _longFired = false;
+      if (widget.onLongPress == null) {
+        _discharge(Offset(_size.width / 2, _size.height / 2));
+        widget.onTap?.call();
+      }
+      return KeyEventResult.handled;
+    }
+    if (event is KeyRepeatEvent) {
+      if (!_longFired &&
+          widget.onLongPress != null &&
+          _okDownAt != null &&
+          DateTime.now().difference(_okDownAt!).inMilliseconds >= 600) {
+        _longFired = true;
+        _discharge(Offset(_size.width / 2, _size.height / 2));
+        widget.onLongPress!.call();
+      }
+      return KeyEventResult.handled;
+    }
+    if (event is KeyUpEvent) {
+      if (widget.onLongPress != null && !_longFired) {
+        final held = _okDownAt == null
+            ? 0
+            : DateTime.now().difference(_okDownAt!).inMilliseconds;
+        _discharge(Offset(_size.width / 2, _size.height / 2));
+        if (held >= 600) {
+          widget.onLongPress!.call();
+        } else {
+          widget.onTap?.call();
+        }
+      }
+      _okDownAt = null;
       return KeyEventResult.handled;
     }
     return KeyEventResult.ignored;
@@ -532,6 +582,7 @@ class ElectricCard extends StatelessWidget {
   final Widget child;
   final VoidCallback? onTap;
   final VoidCallback? onLongPress;
+  final VoidCallback? onMenu;
   final EdgeInsetsGeometry padding;
   final double radius;
   final Color accent;
@@ -542,6 +593,7 @@ class ElectricCard extends StatelessWidget {
     required this.child,
     this.onTap,
     this.onLongPress,
+    this.onMenu,
     this.padding = const EdgeInsets.all(16),
     this.radius = 20,
     this.accent = kCyan,
@@ -552,6 +604,7 @@ class ElectricCard extends StatelessWidget {
   Widget build(BuildContext context) => ElectricTap(
         onTap: onTap,
         onLongPress: onLongPress,
+        onMenu: onMenu,
         borderRadius: radius,
         sparkColor: accent,
         autofocus: autofocus,
@@ -569,12 +622,22 @@ class FocusCard extends StatelessWidget {
   final Widget child;
   final VoidCallback? onTap;
   final VoidCallback? onLong;
-  const FocusCard({super.key, required this.child, this.onTap, this.onLong});
+  final VoidCallback? onMenu;
+  final bool autofocus;
+  const FocusCard(
+      {super.key,
+      required this.child,
+      this.onTap,
+      this.onLong,
+      this.onMenu,
+      this.autofocus = false});
 
   @override
   Widget build(BuildContext context) => ElectricCard(
         onTap: onTap,
         onLongPress: onLong,
+        onMenu: onMenu,
+        autofocus: autofocus,
         padding: const EdgeInsets.all(12),
         radius: 18,
         child: child,
@@ -658,13 +721,13 @@ const _codeExts = {
   'dart', 'kt', 'kts', 'java', 'py', 'js', 'ts', 'html', 'css', 'c', 'cpp', 'h',
   'cs', 'go', 'rs', 'php', 'rb', 'swift', 'sh', 'json', 'xml', 'yml', 'yaml',
 };
-const _imageExts = {'jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'heic', 'svg'};
-const _videoExts = {'mp4', 'mkv', 'avi', 'mov', 'webm', '3gp', 'ts', 'm4v'};
-const _audioExts = {'mp3', 'wav', 'ogg', 'opus', 'm4a', 'flac', 'aac'};
-const _archiveExts = {'zip', 'rar', '7z', 'tar', 'gz', 'bz2', 'xz', 'iso'};
-const _docExts = {
-  'txt', 'md', 'log', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'csv', 'rtf', 'odt',
-};
+// Conjuntos únicos: la fuente de verdad es models.dart (antes theme
+// tenía los suyos y divergían: .m4v/.svg lucían icono pero no se abrían).
+const _imageExts = models.imageExts;
+const _videoExts = models.videoExts;
+const _audioExts = models.audioExts;
+const _archiveExts = models.archiveExts;
+const _docExts = models.docExts;
 
 FileKind fileKindFor(String ext, {bool isDir = false}) {
   if (isDir) return FileKind.folder;
@@ -1084,7 +1147,7 @@ class SelectionActionBar extends StatelessWidget {
               for (final a in actions) Padding(
                 padding: const EdgeInsets.only(right: 8),
                 child: FilledButton.icon(
-                  autofocus: a.label.startsWith('Eliminar'),
+                  autofocus: a == actions.firstWhere((x) => !x.label.startsWith('Eliminar'), orElse: () => actions.first),
                   onPressed: a.onPressed,
                   icon: Icon(a.icon, size: 19),
                   label: Text(a.label,

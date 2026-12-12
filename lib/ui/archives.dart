@@ -9,6 +9,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:archive/archive.dart';
+import 'package:archive/archive_io.dart';
 import 'package:flutter/material.dart';
 
 import '../data/services.dart';
@@ -16,9 +17,9 @@ import '../domain/models.dart';
 import 'theme.dart';
 import 'viewers.dart';
 
-const String kStorageRoot = '/storage/emulated/0';
+String get kStorageRoot => primaryRoot;
 const String kAppDataDir = '/storage/emulated/0/.MauriExplorerAr';
-const String kDownloadsDir = '/storage/emulated/0/Download/MauriExplorerAr';
+String get kDownloadsDir => '$primaryRoot/Download/MauriExplorerAr';
 
 /// ¿Es un formato que esta pantalla sabe abrir por dentro?
 bool isBrowsableArchive(String path) {
@@ -66,20 +67,26 @@ class _Entry {
 
 /// Decodifica el comprimido. Lanza si está cifrado con contraseña
 /// incorrecta/ausente o si el formato no se reconoce.
-List<_Entry> _decode(String path, List<int> bytes, String? password) {
+List<_Entry> _decode(String path, String? password) {
   final n = path.toLowerCase();
   Archive archive;
   if (n.endsWith('.zip') || n.endsWith('.jar')) {
-    archive = ZipDecoder().decodeBytes(bytes, password: password);
+    // Streaming desde disco: no cargar el ZIP entero en memoria.
+    archive = ZipDecoder()
+        .decodeBuffer(InputFileStream(path), password: password);
   } else if (n.endsWith('.tar.gz') || n.endsWith('.tgz')) {
-    archive = TarDecoder().decodeBytes(GZipDecoder().decodeBytes(bytes));
+    archive = TarDecoder().decodeBytes(
+        GZipDecoder().decodeBuffer(InputFileStream(path)));
   } else if (n.endsWith('.tar.bz2') || n.endsWith('.tbz2')) {
-    archive = TarDecoder().decodeBytes(BZip2Decoder().decodeBytes(bytes));
+    archive = TarDecoder().decodeBytes(
+        BZip2Decoder().decodeBuffer(InputFileStream(path)));
   } else if (n.endsWith('.tar.xz') || n.endsWith('.txz')) {
-    archive = TarDecoder().decodeBytes(XZDecoder().decodeBytes(bytes));
+    archive = TarDecoder().decodeBytes(
+        XZDecoder().decodeBuffer(InputFileStream(path)));
   } else if (n.endsWith('.tar')) {
-    archive = TarDecoder().decodeBytes(bytes);
+    archive = TarDecoder().decodeBuffer(InputFileStream(path));
   } else if (n.endsWith('.gz') || n.endsWith('.bz2') || n.endsWith('.xz')) {
+    final bytes = File(path).readAsBytesSync();
     // Un solo archivo comprimido: se presenta como carpeta con 1 archivo.
     final data = n.endsWith('.gz')
         ? GZipDecoder().decodeBytes(bytes)
@@ -99,10 +106,14 @@ List<_Entry> _decode(String path, List<int> bytes, String? password) {
     while (name.startsWith('/')) {
       name = name.substring(1);
     }
-    if (name.isEmpty || name == './') continue;
-    final isDir = !f.isFile || name.endsWith('/');
-    final clean =
-        name.endsWith('/') ? name.substring(0, name.length - 1) : name;
+    // Normalizar segmentos '.' y vacíos (a/./b, a//b invisibles antes).
+    name = name
+        .split('/')
+        .where((seg) => seg.isNotEmpty && seg != '.')
+        .join('/');
+    if (name.isEmpty) continue;
+    final isDir = !f.isFile || f.name.endsWith('/');
+    final clean = name;
     // Carpetas implícitas de la ruta.
     final parts = clean.split('/');
     for (var i = 1; i < parts.length; i++) {
@@ -172,8 +183,11 @@ Future<bool> runWithProgress(
   StateSetter? setDialogState;
   var finished = false;
   var ok = false;
+  var started = false;
 
-  unawaited(() async {
+  Future<void> run(BuildContext dialogContext) async {
+    if (started) return;
+    started = true;
     try {
       await task((f, l) {
         fraction = f.clamp(0, 1);
@@ -187,8 +201,8 @@ Future<bool> runWithProgress(
       await Future<void>.delayed(const Duration(seconds: 2));
     }
     finished = true;
-    if (context.mounted) Navigator.of(context, rootNavigator: true).pop();
-  }());
+    if (dialogContext.mounted) Navigator.of(dialogContext).pop();
+  }
 
   await showDialog<void>(
     context: context,
@@ -196,7 +210,14 @@ Future<bool> runWithProgress(
     builder: (c) => StatefulBuilder(
       builder: (c, setState) {
         setDialogState = setState;
-        return AlertDialog(
+        // Arrancar la tarea solo cuando el diálogo ya existe: antes
+        // una tarea muy rápida hacía pop sobre la pantalla equivocada.
+        WidgetsBinding.instance.addPostFrameCallback((_) => run(c));
+        // PopScope: el atrás no cierra el diálogo (antes lo cerraba y
+        // el pop final cerraba la pantalla del explorador).
+        return PopScope(
+          canPop: false,
+          child: AlertDialog(
           title: Text(title),
           content: Column(mainAxisSize: MainAxisSize.min, children: [
             LinearProgressIndicator(
@@ -217,6 +238,7 @@ Future<bool> runWithProgress(
               child: const Text('Cancelar'),
             ),
           ],
+          ),
         );
       },
     ),
@@ -226,14 +248,22 @@ Future<bool> runWithProgress(
 
 /// Fila de raíces navegables (Interno, SD/USB, Descargas) compartida
 /// por los selectores de carpeta y de archivos.
-class RootsChips extends StatelessWidget {
+class RootsChips extends StatefulWidget {
   final String current;
   final void Function(String path) onPick;
   const RootsChips({super.key, required this.current, required this.onPick});
   @override
+  State<RootsChips> createState() => _RootsChipsState();
+}
+
+class _RootsChipsState extends State<RootsChips> {
+  // Futuro creado una vez: antes storageRoots() se relanzaba en cada
+  // reconstrucción (cada tecla del filtro, cada toggle de selección).
+  late final Future<List<(String,String)>> _rootsFuture = storageRoots();
+  @override
   Widget build(BuildContext context) {
     return FutureBuilder<List<(String,String)>>(
-      future: storageRoots(),
+      future: _rootsFuture,
       builder: (_, snap) {
         final roots = snap.data ?? const [('/storage/emulated/0','Interno')];
         return SingleChildScrollView(
@@ -252,8 +282,8 @@ class RootsChips extends StatelessWidget {
                               : Icons.phone_android,
                       size: 18),
                   label: Text(label),
-                  selected: current == path,
-                  onSelected: (_) => onPick(path),
+                  selected: widget.current == path,
+                  onSelected: (_) => widget.onPick(path),
                 ),
               ),
           ]),
@@ -265,14 +295,24 @@ class RootsChips extends StatelessWidget {
 
 /// Migas de pan navegables: cada segmento salta a esa carpeta.
 /// La raíz conocida se muestra con su etiqueta (Interno, SD/USB…).
-class PathCrumbs extends StatelessWidget {
+class PathCrumbs extends StatefulWidget {
   final String path;
   final void Function(String path) onPick;
-  const PathCrumbs({super.key, required this.path, required this.onPick});
+  /// No mostrar migas por encima de esta ruta (papelera: no salir de ella).
+  final String? minPath;
+  const PathCrumbs({super.key, required this.path, required this.onPick, this.minPath});
+  @override
+  State<PathCrumbs> createState() => _PathCrumbsState();
+}
+
+class _PathCrumbsState extends State<PathCrumbs> {
+  late final Future<List<(String,String)>> _rootsFuture = storageRoots();
   @override
   Widget build(BuildContext context) {
+    final path = widget.path;
+    final onPick = widget.onPick;
     return FutureBuilder<List<(String,String)>>(
-      future: storageRoots(),
+      future: _rootsFuture,
       builder: (_, snap) {
         final roots = snap.data ?? const [('/storage/emulated/0','Interno')];
         (String,String)? root;
@@ -282,7 +322,14 @@ class PathCrumbs extends StatelessWidget {
           }
         }
         final crumbs = <(String,String)>[];
-        if (root != null) {
+        if (widget.minPath != null && isInside(path, widget.minPath!)) {
+          crumbs.add((widget.minPath!, widget.minPath!.split('/').last));
+          var acc = widget.minPath!;
+          for (final seg in path.substring(widget.minPath!.length).split('/').where((e) => e.isNotEmpty)) {
+            acc = '$acc/$seg';
+            crumbs.add((acc, seg));
+          }
+        } else if (root != null) {
           crumbs.add(root);
           var rest = path.substring(root.$1.length);
           var acc = root.$1;
@@ -335,14 +382,14 @@ bool canGoUp(String path, List<(String,String)> roots) {
 /// protección contra elegir una carpeta dentro de lo que se mueve.
 /// Devuelve la ruta elegida o null si se cancela.
 Future<String?> pickFolder(BuildContext context,
-    {String initial = kStorageRoot,
+    {String? initial,
     String title = 'Elegir carpeta',
     List<String> exclude = const []}) {
   return Navigator.push<String>(
     context,
     MaterialPageRoute(
         builder: (_) => _FolderPickerScreen(
-            initial: initial, title: title, exclude: exclude)),
+            initial: initial ?? kStorageRoot, title: title, exclude: exclude)),
   );
 }
 
@@ -409,9 +456,20 @@ class _FolderPickerState extends State<_FolderPickerScreen> {
         ],
       ),
     );
-    if (ok == true && ctrl.text.trim().isNotEmpty) {
+    final folderName = ctrl.text.trim();
+    if (ok == true && folderName.isNotEmpty) {
+      if (folderName.contains('/') ||
+          folderName.contains('\\') ||
+          folderName == '.' ||
+          folderName == '..') {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+              content: Text('Nombre no válido: usa un solo nombre, sin /')));
+        }
+        return;
+      }
       try {
-        await Directory('$path/${ctrl.text.trim()}').create(recursive: true);
+        await Directory('$path/$folderName').create(recursive: true);
         _load();
       } catch (e) {
         if (mounted) {
@@ -493,6 +551,7 @@ class _FolderPickerState extends State<_FolderPickerScreen> {
                               padding: const EdgeInsets.symmetric(
                                   horizontal: 10, vertical: 4),
                               child: FocusCard(
+                                autofocus: i == 0,
                                 onTap: () => _go(dirs[i].path),
                                 child: Row(children: [
                                   const Icon(Icons.folder,
@@ -559,27 +618,57 @@ Future<File?> compressToZip(BuildContext context, List<String> paths,
     ),
   );
   if (ok != true || !context.mounted) return null;
-  var name = ctrl.text.trim();
-  if (name.isEmpty) name = suggested;
+  var name = ctrl.text.trim().replaceAll(RegExp(r'[/\\]'), '_');
+  if (name.isEmpty || name == '.' || name == '..') name = suggested;
   if (!name.toLowerCase().endsWith('.zip')) name = '$name.zip';
   final outPath = await _uniquePath('$dir/$name');
 
-  // Recoger archivos (con su ruta dentro del ZIP).
+  // Recoger archivos y carpetas vacías (con su ruta dentro del ZIP),
+  // sin rutas duplicadas.
   final toAdd = <(String diskPath, String zipPath)>[];
+  final emptyDirs = <String>[];
+  final usedZipPaths = <String>{};
+  String dedupe(String zipPath) {
+    if (usedZipPaths.add(zipPath)) return zipPath;
+    final dot = zipPath.lastIndexOf('.');
+    final stem = dot > 0 ? zipPath.substring(0, dot) : zipPath;
+    final ext = dot > 0 ? zipPath.substring(dot) : '';
+    var i = 1;
+    while (true) {
+      final cand = '$stem ($i)$ext';
+      if (usedZipPaths.add(cand)) return cand;
+      i++;
+    }
+  }
+
   for (final p in paths) {
     if (await FileSystemEntity.isDirectory(p)) {
       final rootName = _base(p);
+      final dirsWithFiles = <String>{};
+      final allDirs = <String>[];
       await for (final e
           in Directory(p).list(recursive: true, followLinks: false)) {
-        if (e is File) {
-          toAdd.add((e.path, '$rootName${e.path.substring(p.length)}'));
+        if (e is Directory) {
+          allDirs.add('$rootName${e.path.substring(p.length)}');
+        } else if (e is File) {
+          final zp = '$rootName${e.path.substring(p.length)}';
+          toAdd.add((e.path, dedupe(zp)));
+          var parent = zp;
+          while (parent.contains('/')) {
+            parent = parent.substring(0, parent.lastIndexOf('/'));
+            dirsWithFiles.add(parent);
+          }
         }
       }
+      for (final d in allDirs) {
+        if (!dirsWithFiles.contains(d)) emptyDirs.add(d);
+      }
+      if (toAdd.isEmpty && allDirs.isEmpty) emptyDirs.add(rootName);
     } else if (await File(p).exists()) {
-      toAdd.add((p, _base(p)));
+      toAdd.add((p, dedupe(_base(p))));
     }
   }
-  if (toAdd.isEmpty) {
+  if (toAdd.isEmpty && emptyDirs.isEmpty) {
     if (context.mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('No hay archivos para comprimir')));
@@ -590,30 +679,41 @@ Future<File?> compressToZip(BuildContext context, List<String> paths,
   File? result;
   final done = await runWithProgress(context, title: 'Comprimiendo…',
       task: (onProgress, isCancelled) async {
-    final archive = Archive();
     var totalBytes = 0;
     for (final (disk, _) in toAdd) {
       totalBytes += await File(disk).length();
     }
     var doneBytes = 0;
-    for (final (disk, zipPath) in toAdd) {
-      if (isCancelled()) return;
-      onProgress(totalBytes == 0 ? 0 : doneBytes / totalBytes,
-          'Añadiendo ${_base(disk)}');
-      final bytes = await File(disk).readAsBytes();
-      archive.addFile(ArchiveFile(zipPath, bytes.length, bytes));
-      doneBytes += bytes.length;
-      // Ceder el hilo para que el diálogo se repinte y responda.
-      await Future<void>.delayed(Duration.zero);
+    await File(outPath).parent.create(recursive: true);
+    // Streaming a disco: sin cargar archivos ni el ZIP en memoria.
+    final encoder = ZipFileEncoder();
+    encoder.create(outPath);
+    try {
+      for (final d in emptyDirs) {
+        encoder.addArchiveFile(ArchiveFile('$d/', 0, const <int>[]));
+      }
+      for (final (disk, zipPath) in toAdd) {
+        if (isCancelled()) {
+          encoder.close();
+          try {
+            await File(outPath).delete();
+          } catch (_) {}
+          return;
+        }
+        onProgress(totalBytes == 0 ? 0 : doneBytes / totalBytes,
+            'Añadiendo ${_base(disk)}');
+        encoder.addFile(File(disk), zipPath);
+        doneBytes += await File(disk).length();
+        await Future<void>.delayed(Duration.zero);
+      }
+      encoder.close();
+    } catch (e) {
+      try {
+        encoder.close();
+      } catch (_) {}
+      rethrow;
     }
-    if (isCancelled()) return;
-    onProgress(0.95, 'Escribiendo $name…');
-    final encoded = ZipEncoder().encode(archive);
-    if (encoded == null) throw Exception('No se pudo crear el ZIP');
-    final f = File(outPath);
-    await f.parent.create(recursive: true);
-    await f.writeAsBytes(encoded, flush: true);
-    result = f;
+    result = File(outPath);
     onProgress(1, 'Listo');
   });
   if (done && result != null && context.mounted) {
@@ -651,8 +751,7 @@ class _ArchiveState extends State<ArchiveScreen> {
       error = null;
     });
     try {
-      final bytes = await File(widget.path).readAsBytes();
-      entries = _decode(widget.path, bytes, password);
+      entries = _decode(widget.path, password);
       // Forzar lectura del primer archivo: en ZIP cifrado sin
       // contraseña correcta, el fallo puede salir al leer contenido.
       final firstFile = entries.where((e) => e.isFile).firstOrNull;
@@ -665,13 +764,24 @@ class _ArchiveState extends State<ArchiveScreen> {
       final isZip = widget.path.toLowerCase().endsWith('.zip') ||
           widget.path.toLowerCase().endsWith('.jar');
       if (isZip && askPasswordOnError) {
-        final pwd = await _askPassword(password == null
-            ? 'Este ZIP puede estar protegido con contraseña.'
-            : 'Contraseña incorrecta o archivo dañado. Inténtalo de nuevo.');
-        if (pwd != null) {
+        // Hasta 3 intentos de contraseña antes de dar el error final.
+        for (var attempt = 0; attempt < 3; attempt++) {
+          final pwd = await _askPassword(attempt == 0
+              ? 'Este ZIP puede estar protegido con contraseña.'
+              : 'Contraseña incorrecta o archivo dañado. Inténtalo de nuevo.');
+          if (pwd == null || !mounted) break;
           password = pwd;
-          await _load(askPasswordOnError: false);
-          return;
+          try {
+            entries = _decode(widget.path, password);
+            final firstFile = entries.where((x) => x.isFile).firstOrNull;
+            if (firstFile?.file != null) {
+              final _ = firstFile!.file!.content;
+            }
+            if (mounted) setState(() => loading = false);
+            return;
+          } catch (_) {
+            continue;
+          }
         }
       }
       if (mounted) {
@@ -734,53 +844,76 @@ class _ArchiveState extends State<ArchiveScreen> {
       entries.where((e) => e.isFile).fold(0, (s, e) => s + e.size);
 
   Future<void> _extract(List<_Entry> toExtract, String destDir,
-      {bool stripPrefix = false}) async {
+      {String stripBase = ''}) async {
     await Directory(destDir).create(recursive: true);
     final files = toExtract.where((e) => e.isFile).toList();
+    final dirs = toExtract.where((e) => !e.isFile).toList();
     final total = files.fold<int>(0, (s, e) => s + e.size);
     var written = 0;
     var extracted = 0;
+    var skipped = 0;
+    var errors = 0;
+    String innerOf(_Entry e) {
+      if (stripBase.isEmpty) return e.path;
+      if (e.path == stripBase) return e.name;
+      if (e.path.startsWith('$stripBase/')) {
+        return e.path.substring(stripBase.length + 1);
+      }
+      return e.path;
+    }
+
     final ok = await runWithProgress(context, title: 'Extrayendo…',
         task: (onProgress, isCancelled) async {
+      // Carpetas (también las vacías) primero.
+      for (final d in dirs) {
+        final target = _safeJoin(destDir, innerOf(d));
+        if (target == null) {
+          skipped++;
+          continue;
+        }
+        try {
+          await Directory(target).create(recursive: true);
+        } catch (_) {
+          errors++;
+        }
+      }
       for (final e in files) {
         if (isCancelled()) return;
-        var inner = e.path;
-        if (stripPrefix && prefix.isNotEmpty && inner.startsWith('$prefix/')) {
-          inner = inner.substring(prefix.length + 1);
+        final target = _safeJoin(destDir, innerOf(e));
+        if (target == null) {
+          skipped++; // ruta peligrosa: se salta y se cuenta
+          continue;
         }
-        final target = _safeJoin(destDir, inner);
-        if (target == null) continue; // ruta peligrosa: se salta
         onProgress(total == 0 ? 0 : written / total, e.name);
-        final data = e.file!.content;
-        final bytes = data is Uint8List
-            ? data
-            : Uint8List.fromList((data as List).cast<int>());
-        final out = File(await _uniquePath(target));
-        await out.parent.create(recursive: true);
-        final sink = out.openWrite();
-        const slice = 1024 * 1024;
-        for (var i = 0; i < bytes.length; i += slice) {
-          if (isCancelled()) {
-            await sink.close();
-            try {
-              await out.delete();
-            } catch (_) {}
-            return;
-          }
-          final end = i + slice > bytes.length ? bytes.length : i + slice;
-          sink.add(Uint8List.sublistView(bytes, i, end));
-          written += end - i;
+        try {
+          final out = File(await _uniquePath(target));
+          await out.parent.create(recursive: true);
+          // Streaming: descomprimir directo a disco sin cargar el
+          // archivo entero en memoria.
+          final stream = OutputFileStream(out.path);
+          e.file!.writeContent(stream);
+          await stream.close();
+          written += e.size;
+          extracted++;
           onProgress(total == 0 ? 1 : written / total, e.name);
-          await sink.flush();
+          await Future<void>.delayed(Duration.zero);
+        } catch (_) {
+          errors++;
         }
-        await sink.close();
-        extracted++;
       }
       onProgress(1, 'Listo');
     });
-    if (mounted && ok) {
+    if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text('$extracted archivo(s) extraído(s) en $destDir')));
+        duration: const Duration(seconds: 8),
+        content: Text(ok
+            ? '$extracted archivo(s) extraído(s) en $destDir'
+                '${skipped > 0 ? ' · $skipped omitido(s)' : ''}'
+                '${errors > 0 ? ' · $errors con error' : ''}'
+            : 'Extracción cancelada: quedan $extracted archivo(s) '
+                'extraído(s) en $destDir'
+                '${errors > 0 ? ' · $errors con error' : ''}'),
+      ));
     }
   }
 
@@ -826,8 +959,18 @@ class _ArchiveState extends State<ArchiveScreen> {
       dest = await pickFolder(context, initial: here, title: 'Extraer en…');
     }
     if (dest == null || !mounted) return;
-    await _extract(toExtract, dest,
-        stripPrefix: only == null && prefix.isNotEmpty);
+    // Base a recortar: la carpeta elegida (o el padre del archivo
+    // suelto), para no duplicar nombres al extraer una selección.
+    var stripBase = prefix;
+    if (only != null && only.isNotEmpty) {
+      final first = only.first;
+      stripBase = first.isFile
+          ? (first.path.contains('/')
+              ? first.path.substring(0, first.path.lastIndexOf('/'))
+              : '')
+          : first.path;
+    }
+    await _extract(toExtract, dest, stripBase: stripBase);
   }
 
   /// Extrae un archivo interno a temporal y lo abre con su visor.
@@ -836,14 +979,17 @@ class _ArchiveState extends State<ArchiveScreen> {
       setState(() => prefix = e.path);
       return;
     }
+    File? tmp;
     try {
       final tmpDir = Directory('$kAppDataDir/tmp-archive');
       await tmpDir.create(recursive: true);
-      final tmp = File('${tmpDir.path}/${e.name}');
-      final data = e.file!.content;
-      await tmp.writeAsBytes(
-          data is Uint8List ? data : (data as List).cast<int>(),
-          flush: true);
+      // Temporal único por entrada y comprimido: sin colisiones.
+      final stamp =
+          '${widget.path.hashCode.abs()}-${e.path.hashCode.abs()}-${DateTime.now().millisecondsSinceEpoch}';
+      tmp = File('${tmpDir.path}/$stamp-${e.name}');
+      final stream = OutputFileStream(tmp.path);
+      e.file!.writeContent(stream);
+      await stream.close();
       if (!mounted) return;
       final item = FileItem(tmp, await tmp.stat());
       Widget? viewer;
@@ -866,6 +1012,9 @@ class _ArchiveState extends State<ArchiveScreen> {
       if (viewer != null) {
         await Navigator.push(
             context, MaterialPageRoute(builder: (_) => viewer!));
+        try {
+          await tmp.delete();
+        } catch (_) {}
       } else {
         await Native.openWith(item.path, '*/*');
       }
@@ -975,11 +1124,25 @@ class _ArchiveState extends State<ArchiveScreen> {
       );
     }
     final crumbs = prefix.isEmpty ? <String>[] : prefix.split('/');
-    return Scaffold(
+    final isZip = name.toLowerCase().endsWith('.zip') ||
+        name.toLowerCase().endsWith('.jar');
+    final hasFiles = entries.any((e) => e.isFile);
+    return PopScope(
+      canPop: prefix.isEmpty,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && prefix.isNotEmpty) {
+          setState(() {
+            final parts = prefix.split('/')..removeLast();
+            prefix = parts.join('/');
+          });
+        }
+      },
+      child: Scaffold(
       appBar: AppBar(
         title: Text(name, overflow: TextOverflow.ellipsis),
         actions: [
-          IconButton(
+          if (isZip)
+            IconButton(
             icon: const Icon(Icons.key),
             tooltip: 'Contraseña',
             onPressed: () async {
@@ -987,14 +1150,16 @@ class _ArchiveState extends State<ArchiveScreen> {
                   'Escribe la contraseña si el ZIP está protegido.');
               if (pwd != null) {
                 password = pwd;
-                _load(askPasswordOnError: false);
+                _load();
               }
             },
           ),
           IconButton(
             icon: const Icon(Icons.unarchive),
             tooltip: 'Extraer',
-            onPressed: loading || error != null ? null : () => _extractMenu(),
+            onPressed: loading || error != null || !hasFiles
+                ? null
+                : () => _extractMenu(),
           ),
         ],
       ),
@@ -1062,17 +1227,29 @@ class _ArchiveState extends State<ArchiveScreen> {
                     ]),
                   ),
                   if (prefix.isNotEmpty)
-                    ListTile(
-                      leading: const Icon(Icons.arrow_upward, color: kGold),
-                      title: const Text('.. (subir)'),
-                      onTap: () => setState(() {
-                        final parts = prefix.split('/')..removeLast();
-                        prefix = parts.join('/');
-                      }),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 10, vertical: 4),
+                      child: FocusCard(
+                        autofocus: true,
+                        onTap: () => setState(() {
+                          final parts = prefix.split('/')..removeLast();
+                          prefix = parts.join('/');
+                        }),
+                        child: const Row(children: [
+                          Icon(Icons.arrow_upward, color: kGold, size: 32),
+                          SizedBox(width: 12),
+                          Text('.. (subir)',
+                              style: TextStyle(fontWeight: FontWeight.w700)),
+                        ]),
+                      ),
                     ),
                   Expanded(
                     child: _children.isEmpty
-                        ? const Center(child: Text('Carpeta vacía'))
+                        ? Center(
+                            child: Text(hasFiles
+                                ? 'Carpeta vacía'
+                                : 'El comprimido está vacío'))
                         : ListView.builder(
                             itemCount: _children.length,
                             itemBuilder: (_, i) {
@@ -1125,10 +1302,11 @@ class _ArchiveState extends State<ArchiveScreen> {
                       label: Text(prefix.isEmpty
                           ? 'Extraer todo…'
                           : 'Extraer esta carpeta…'),
-                      onPressed: () => _extractMenu(),
+                      onPressed: hasFiles ? () => _extractMenu() : null,
                     ),
                   ),
                 ]),
+      ),
     );
   }
 }

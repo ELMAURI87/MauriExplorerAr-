@@ -59,11 +59,17 @@ class MainActivity: FlutterActivity() {
           startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive")
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK))
           result.success(null) }
+        "openUrl" -> {
+          val url = call.argument<String>("url") ?: ""
+          try {
+            startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            result.success(true)
+          } catch (e: Exception) { result.success(false) } }
         "openWith" -> { val f = File(call.argument<String>("path")!!)
           val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", f)
           try { startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, call.argument<String>("mime") ?: "*/*")
-            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)) } catch(e: Exception) {}
-          result.success(null) }
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK))
+            result.success(true) } catch(e: Exception) { result.success(false) } }
         "apkInfo" -> { val p = call.argument<String>("path")!!
           val info = packageManager.getPackageArchiveInfo(p, android.content.pm.PackageManager.GET_PERMISSIONS)
           result.success(mapOf("label" to (info?.applicationInfo?.loadLabel(packageManager)?.toString() ?: File(p).name),
@@ -146,14 +152,76 @@ class MainActivity: FlutterActivity() {
             Handler(Looper.getMainLooper()).post { result.success(bytes) }
           }.start()
         }
-        "sharedFiles" -> { val out = mutableListOf<String>()
-          intent?.let { i ->
-            (i.getParcelableExtra<Uri>(Intent.EXTRA_STREAM))?.let { out.add(it.toString()) }
-            i.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)?.forEach { out.add(it.toString()) } }
-          result.success(out) }
+        // Archivos recibidos por SEND/SEND_MULTIPLE/VIEW: se copian a
+        // Descargas/MauriExplorerAr/Recibidos y se devuelven rutas
+        // reales. Antes se devolvían los content:// tal cual y la app
+        // solo mostraba un contador: el archivo nunca llegaba.
+        "sharedFiles" -> {
+          Thread {
+            val out = try { copySharedFiles() } catch (e: Exception) { emptyList() }
+            Handler(Looper.getMainLooper()).post { result.success(out) }
+          }.start()
+        }
         else -> result.notImplemented()
       }
     }
+  }
+
+  override fun onNewIntent(intent: Intent) {
+    super.onNewIntent(intent)
+    setIntent(intent)
+    sharedCacheKey = null
+  }
+
+  private var sharedCacheKey: String? = null
+  private var sharedCache: List<String> = emptyList()
+
+  private fun copySharedFiles(): List<String> {
+    val i = intent ?: return emptyList()
+    val uris = mutableListOf<Uri>()
+    try {
+      @Suppress("DEPRECATION")
+      i.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)?.let { uris.add(it) }
+      @Suppress("DEPRECATION")
+      i.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)?.forEach { uris.add(it) }
+    } catch (_: Exception) {}
+    if (i.action == Intent.ACTION_VIEW) i.data?.let { uris.add(it) }
+    if (uris.isEmpty()) return emptyList()
+    val key = uris.joinToString("|") { it.toString() }
+    if (key == sharedCacheKey) return sharedCache
+    val dir = File(Environment.getExternalStorageDirectory(),
+        "Download/MauriExplorerAr/Recibidos")
+    dir.mkdirs()
+    val out = mutableListOf<String>()
+    for (uri in uris) {
+      try {
+        var name = "recibido"
+        contentResolver.query(uri, null, null, null, null)?.use { c ->
+          val idx = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+          if (idx >= 0 && c.moveToFirst()) c.getString(idx)?.let { name = it }
+        }
+        if (name == "recibido") {
+          uri.lastPathSegment?.substringAfterLast('/')?.let {
+            if (it.isNotBlank()) name = it }
+        }
+        name = name.replace(Regex("[/\\\\]"), "_")
+        var dest = File(dir, name)
+        var n = 1
+        while (dest.exists()) {
+          val dot = name.lastIndexOf('.')
+          dest = if (dot > 0) File(dir, "${name.substring(0, dot)} ($n)${name.substring(dot)}")
+                 else File(dir, "$name ($n)")
+          n++
+        }
+        contentResolver.openInputStream(uri)?.use { input ->
+          dest.outputStream().use { output -> input.copyTo(output) }
+        }
+        if (dest.exists() && dest.length() >= 0) out.add(dest.absolutePath)
+      } catch (_: Exception) {}
+    }
+    sharedCacheKey = key
+    sharedCache = out
+    return out
   }
 
   // Consulta MediaStore por tipo. Devuelve mapas {path,size,modified(ms)}.

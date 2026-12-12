@@ -80,7 +80,17 @@ class CopyShareButtons extends StatelessWidget {
       Expanded(child: FilledButton.icon(
         icon: const Icon(Icons.share),
         label: const Text('Compartir'),
-        onPressed: () => Share.share(shareText),
+        onPressed: () async {
+          try {
+            await Share.share(shareText);
+          } catch (_) {
+            await Clipboard.setData(ClipboardData(text: shareText));
+            if (context.mounted) {
+              ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+                  content: Text('No se pudo compartir: texto copiado')));
+            }
+          }
+        },
       )),
     ]);
   }
@@ -110,21 +120,37 @@ Future<String?> localIp() async {
 
 Future<String> _uniqueDest(String dir, String name) async {
   await Directory(dir).create(recursive: true);
-  var path = '$dir/$name';
-  if (await FileSystemEntity.type(path) == FileSystemEntityType.notFound) {
-    return path;
-  }
   final dot = name.lastIndexOf('.');
   final stem = dot > 0 ? name.substring(0, dot) : name;
   final ext = dot > 0 ? name.substring(dot) : '';
-  var i = 1;
+  var i = 0;
   while (true) {
-    path = '$dir/$stem ($i)$ext';
-    if (await FileSystemEntity.type(path) == FileSystemEntityType.notFound) {
+    final path = i == 0 ? '$dir/$name' : '$dir/$stem ($i)$ext';
+    try {
+      await File(path).create(exclusive: true);
       return path;
+    } on FileSystemException {
+      i++;
     }
-    i++;
   }
+}
+
+/// Expande carpetas a sus archivos (recursivo) para compartir/enviar.
+Future<List<String>> expandToFiles(List<String> paths) async {
+  final out = <String>[];
+  for (final p in paths) {
+    if (await FileSystemEntity.isDirectory(p)) {
+      try {
+        await for (final e
+            in Directory(p).list(recursive: true, followLinks: false)) {
+          if (e is File) out.add(e.path);
+        }
+      } catch (_) {}
+    } else if (await File(p).exists()) {
+      out.add(p);
+    }
+  }
+  return out;
 }
 
 /// Compartir: diálogo Material sencillo (v2.0.12). La hoja inferior
@@ -167,11 +193,25 @@ Future<void> showShareSheet(BuildContext context, List<String> paths) async {
     ),
   );
   if (!context.mounted || choice == null) return;
+  final files = await expandToFiles(paths);
+  if (!context.mounted) return;
+  if (files.isEmpty) {
+    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text('No hay archivos que compartir (carpeta vacía)')));
+    return;
+  }
   if (choice == 'pasa') {
     await Navigator.push(context,
-        MaterialPageRoute(builder: (_) => PasaShareScreen(paths: paths)));
+        MaterialPageRoute(builder: (_) => PasaShareScreen(paths: files)));
   } else {
-    await Share.shareXFiles(paths.map((p) => XFile(p)).toList());
+    try {
+      await Share.shareXFiles(files.map((p) => XFile(p)).toList());
+    } catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('No se pudo compartir: $e')));
+      }
+    }
   }
 }
 
@@ -291,9 +331,33 @@ class NetworkOptions extends StatelessWidget {
         () => const SftpSmbScreen()
       ),
     ];
+    final node = LocalNode.instance;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        ValueListenableBuilder<int>(
+          valueListenable: node.tick,
+          builder: (_, __, ___) => node.running
+              ? Padding(
+                  padding: const EdgeInsets.only(bottom: 12),
+                  child: Container(
+                    decoration: card3d(accent: kGreen),
+                    padding: const EdgeInsets.all(12),
+                    child: Row(children: [
+                      const Icon(Icons.sensors, color: kGreen),
+                      const SizedBox(width: 10),
+                      Expanded(
+                          child: Text(
+                              'Servidor local encendido en ${node.address}'
+                              '${node.exploreEnabled ? ' · explorable' : ''}'
+                              '${node.uploadEnabled ? ' · recepción' : ''}',
+                              style: const TextStyle(
+                                  fontWeight: FontWeight.w700))),
+                    ]),
+                  ),
+                )
+              : const SizedBox.shrink(),
+        ),
         for (final o in options) ...[
           _bigOption(context, o.$1, o.$2, o.$3, o.$4, o.$5),
           const SizedBox(height: 12),
@@ -402,6 +466,56 @@ class LocalNode {
   final List<String> sharedFolders = [];
   bool exploreWrite = false;
   String explorePin = '';
+  // Servicios independientes sobre el mismo HttpServer: encender uno
+  // no expone los demás (antes /upload quedaba abierto sin PIN al
+  // encender el explorable).
+  bool exploreEnabled = false;
+  bool uploadEnabled = false;
+  bool downloadEnabled = false;
+  bool _configLoaded = false;
+  Future<void>? _starting;
+  String? discoveryError;
+
+  Future<void> _loadConfig() async {
+    if (_configLoaded) return;
+    _configLoaded = true;
+    try {
+      final s = await Store.load();
+      final cfg = (s['exploreConfig'] as Map?)?.cast<String, dynamic>();
+      if (cfg != null) {
+        sharedFolders
+          ..clear()
+          ..addAll(((cfg['folders'] as List?) ?? []).map((e) => '$e'));
+        exploreWrite = cfg['write'] == true;
+        explorePin = '${cfg['pin'] ?? ''}';
+      }
+    } catch (_) {}
+  }
+
+  Future<void> saveExploreConfig() async {
+    try {
+      final s = await Store.load();
+      s['exploreConfig'] = {
+        'folders': sharedFolders,
+        'write': exploreWrite,
+        'pin': explorePin,
+      };
+      await Store.save(s);
+    } catch (_) {}
+  }
+
+  Future<void> setService(
+      {bool? explore, bool? upload, bool? download}) async {
+    if (explore != null) exploreEnabled = explore;
+    if (upload != null) uploadEnabled = upload;
+    if (download != null) downloadEnabled = download;
+    if (exploreEnabled || uploadEnabled || downloadEnabled) {
+      await start();
+    } else {
+      await stop();
+    }
+    _notify();
+  }
   String get exploreUrl => '${url}explore';
   final ValueNotifier<int> tick = ValueNotifier(0);
   bool get running => _server != null;
@@ -413,6 +527,17 @@ class LocalNode {
 
   Future<void> start() async {
     if (running) return;
+    if (_starting != null) return _starting;
+    _starting = _startImpl();
+    try {
+      await _starting;
+    } finally {
+      _starting = null;
+    }
+  }
+
+  Future<void> _startImpl() async {
+    await _loadConfig();
     lastError = null;
     try {
       ip = await localIp();
@@ -434,8 +559,10 @@ class LocalNode {
           reuseAddress: true, reusePort: true);
       _udp!.broadcastEnabled = true;
       _udp!.listen(_onDatagram);
-    } catch (_) {
-      _udp = null; // sin descubrimiento: queda la dirección manual/QR
+    } catch (e) {
+      _udp = null;
+      discoveryError = 'Descubrimiento automático no disponible: usa la '
+          'dirección manual o el QR. ($e)';
     }
     _announce();
     _announceTimer =
@@ -509,6 +636,12 @@ class LocalNode {
     try {
       final path = req.uri.path;
       if (req.method == 'GET' && path == '/') {
+        if (!uploadEnabled && !downloadEnabled) {
+          req.response.statusCode = HttpStatus.forbidden;
+          req.response.write('Servicio no activado');
+          await req.response.close();
+          return;
+        }
         req.response.headers.contentType = ContentType.html;
         req.response.write(_uploadPage());
         await req.response.close();
@@ -519,10 +652,28 @@ class LocalNode {
         await req.response.close();
       } else if (req.method == 'POST' &&
           (path == '/upload' || path == '/receive')) {
+        if (!uploadEnabled) {
+          req.response.statusCode = HttpStatus.forbidden;
+          req.response.write('Recepción no activada');
+          await req.response.close();
+          return;
+        }
         await _receiveUpload(req);
       } else if (path == '/explore' || path.startsWith('/explore/')) {
+        if (!exploreEnabled) {
+          req.response.statusCode = HttpStatus.forbidden;
+          req.response.write('Servidor explorable apagado');
+          await req.response.close();
+          return;
+        }
         await _serveExplore(req);
       } else if (req.method == 'GET' && path.startsWith('/download/')) {
+        if (!downloadEnabled) {
+          req.response.statusCode = HttpStatus.forbidden;
+          req.response.write('Descargas no activadas');
+          await req.response.close();
+          return;
+        }
         await _serveDownload(req);
       } else {
         req.response.statusCode = HttpStatus.notFound;
@@ -537,10 +688,44 @@ class LocalNode {
   }
 
 
+  String _pinToken() {
+    var h = 0x811c9dc5;
+    for (final b in utf8.encode('mauri:$explorePin')) {
+      h = ((h ^ b) * 0x01000193) & 0xffffffff;
+    }
+    return h.toRadixString(16);
+  }
+
+  final Map<String, (int, DateTime)> _pinFails = {};
+  bool _pinLocked(HttpRequest req) {
+    final ip = req.connectionInfo?.remoteAddress.address ?? '?';
+    final rec = _pinFails[ip];
+    if (rec == null) return false;
+    if (DateTime.now().isAfter(rec.$2)) { _pinFails.remove(ip); return false; }
+    return rec.$1 >= 5;
+  }
   bool _pinOk(HttpRequest req) {
     if (explorePin.isEmpty) return true;
-    if (req.uri.queryParameters['pin'] == explorePin) return true;
-    return req.cookies.any((c) => c.name == 'mauripin' && c.value == explorePin);
+    if (_pinLocked(req)) return false;
+    final ip = req.connectionInfo?.remoteAddress.address ?? '?';
+    final given = req.uri.queryParameters['pin'];
+    if (given == explorePin) { _pinFails.remove(ip); return true; }
+    if (req.cookies.any((c) => c.name == 'mauripin' && c.value == _pinToken())) return true;
+    if (given != null) {
+      final fails = (_pinFails[ip]?.$1 ?? 0) + 1;
+      _pinFails[ip] = (fails, DateTime.now().add(const Duration(minutes: 1)));
+    }
+    return false;
+  }
+
+  String _folderToken(String path) =>
+      base64Url.encode(utf8.encode(path)).replaceAll('=', '');
+
+  String? _folderFromToken(String token) {
+    for (final f in sharedFolders) {
+      if (_folderToken(f) == token) return f;
+    }
+    return null;
   }
 
   String _esc(String t) => t.replaceAll('&', '&amp;').replaceAll('<', '&lt;')
@@ -559,7 +744,7 @@ class LocalNode {
           'background:#04101F;color:#fff;padding:24px}button{background:#00E5FF;'
           'border:0;padding:12px 20px;border-radius:12px;font-size:16px}'
           'input{padding:12px;border-radius:12px;font-size:18px}</style></head>'
-          '<body><h1>MauriExplorerAr</h1><p>Este servidor pide PIN.</p>'
+          '<body><h1>MauriExplorerAr</h1><p>${_pinLocked(req) ? 'Demasiados intentos: espera un minuto.' : 'Este servidor pide PIN.'}</p>'
           '<form method="GET" action="/explore"><input name="pin" '
           'inputmode="numeric" placeholder="PIN"><br><br>'
           '<button>Entrar</button></form></body></html>');
@@ -567,12 +752,14 @@ class LocalNode {
       return;
     }
     if (explorePin.isNotEmpty) {
-      resp.cookies.add(Cookie('mauripin', explorePin)..path = '/');
+      resp.cookies.add(Cookie('mauripin', _pinToken())
+        ..path = '/'
+        ..httpOnly = true);
     }
-    final seg = req.uri.pathSegments; // [explore, idx, sub...]
+    final seg = req.uri.pathSegments; // [explore, token, sub...]
     if (seg.length < 2) {
-      final items = sharedFolders.asMap().entries.map((e) =>
-          '<li>📁 <a href="/explore/${e.key}">${_esc(_base(e.value))}</a></li>').join();
+      final items = sharedFolders.map((f) =>
+          '<li>📁 <a href="/explore/${_folderToken(f)}">${_esc(_base(f))}</a></li>').join();
       resp.write('<!DOCTYPE html><html lang="es"><head><meta charset="utf-8">'
           '<meta name="viewport" content="width=device-width,initial-scale=1">'
           '<title>MauriExplorerAr</title><style>body{font-family:sans-serif;'
@@ -585,14 +772,13 @@ class LocalNode {
       await resp.close();
       return;
     }
-    final idx = int.tryParse(seg[1]) ?? -1;
-    if (idx < 0 || idx >= sharedFolders.length) {
+    final root = _folderFromToken(seg[1]);
+    if (root == null) {
       resp.statusCode = HttpStatus.notFound;
       resp.write('Carpeta no compartida');
       await resp.close();
       return;
     }
-    final root = sharedFolders[idx];
     final rel = seg.skip(2).map(Uri.decodeComponent).join('/');
     if (rel.split('/').contains('..')) {
       resp.statusCode = HttpStatus.forbidden;
@@ -600,11 +786,32 @@ class LocalNode {
       await resp.close();
       return;
     }
-    final target = rel.isEmpty ? root : '$root/$rel';
-    if (!target.startsWith(root)) {
-      resp.statusCode = HttpStatus.forbidden;
-      await resp.close();
-      return;
+    var target = rel.isEmpty ? root : '$root/$rel';
+    // Contención real resolviendo enlaces simbólicos.
+    try {
+      final realRoot = await Directory(root).resolveSymbolicLinks();
+      String realTarget = target;
+      if (await FileSystemEntity.type(target) !=
+          FileSystemEntityType.notFound) {
+        try {
+          realTarget = await File(target).resolveSymbolicLinks();
+        } catch (_) {
+          realTarget = await Directory(target).resolveSymbolicLinks();
+        }
+      }
+      if (realTarget != realRoot && !realTarget.startsWith('$realRoot/')) {
+        resp.statusCode = HttpStatus.forbidden;
+        resp.write('Ruta no permitida');
+        await resp.close();
+        return;
+      }
+      target = realTarget;
+    } catch (_) {
+      if (target != root && !target.startsWith('$root/')) {
+        resp.statusCode = HttpStatus.forbidden;
+        await resp.close();
+        return;
+      }
     }
     // Escritura: subir (POST ?upload=nombre) y borrar (POST ?delete=1)
     if (req.method == 'POST') {
@@ -627,8 +834,13 @@ class LocalNode {
         return;
       }
       if (req.uri.queryParameters['delete'] == '1' && rel.isNotEmpty) {
-        try { await deleteEntity(target); } catch (_) {}
-        resp.write('OK');
+        try {
+          await deleteEntity(target);
+          resp.write('OK');
+        } catch (e) {
+          resp.statusCode = HttpStatus.internalServerError;
+          resp.write('Error al borrar: $e');
+        }
         await resp.close();
         _notify();
         return;
@@ -640,11 +852,32 @@ class LocalNode {
     final type = await FileSystemEntity.type(target);
     if (type == FileSystemEntityType.file) {
       final file = File(target);
+      final len = await file.length();
       resp.headers.contentType = ContentType.binary;
       resp.headers.set('Content-Disposition',
           'attachment; filename="${_base(target)}"');
-      resp.contentLength = await file.length();
-      await resp.addStream(file.openRead());
+      resp.headers.set('Accept-Ranges', 'bytes');
+      // Range: permite reanudar descargas y reproducir vídeo en streaming.
+      final range = req.headers.value('range');
+      var start = 0;
+      var end = len - 1;
+      var partial = false;
+      if (range != null && range.startsWith('bytes=')) {
+        final parts = range.substring(6).split('-');
+        final s0 = int.tryParse(parts.first.trim());
+        final e0 = parts.length > 1 ? int.tryParse(parts[1].trim()) : null;
+        if (s0 != null && s0 >= 0 && s0 < len) {
+          start = s0;
+          end = (e0 != null && e0 >= start && e0 < len) ? e0 : len - 1;
+          partial = true;
+        }
+      }
+      if (partial) {
+        resp.statusCode = HttpStatus.partialContent;
+        resp.headers.set('Content-Range', 'bytes $start-$end/$len');
+      }
+      resp.contentLength = end - start + 1;
+      await resp.addStream(file.openRead(start, end + 1));
       await resp.close();
       return;
     }
@@ -709,7 +942,7 @@ class LocalNode {
         .asMap()
         .entries
         .map((e) =>
-            '<li><a href="/download/${e.key}">${_base(e.value)}</a></li>')
+            '<li><a href="/download/${e.key}">${_esc(_base(e.value))}</a></li>')
         .join();
     return '''<!DOCTYPE html><html lang="es"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -717,7 +950,7 @@ class LocalNode {
 <style>body{font-family:sans-serif;background:#04101F;color:#fff;padding:24px}
 a{color:#19C2FF}button{background:#19C2FF;border:0;padding:12px 20px;border-radius:12px;font-size:16px}</style>
 </head><body><h1>MauriExplorerAr</h1><p>Creado por Mauricio Flores</p>
-<p>Enviar archivos a ${_deviceName()} (se guardan en Descargas/MauriExplorerAr):</p>
+<p>Enviar archivos a ${_esc(_deviceName())} (se guardan en Descargas/MauriExplorerAr):</p>
 <input type="file" id="f" multiple><br><br>
 <button onclick="send()">Enviar</button><p id="s"></p>
 ${sharedFiles.isEmpty ? '' : '<h3>Descargar de este dispositivo</h3><ul>$items</ul>'}
@@ -742,7 +975,8 @@ s.textContent='Listo.';}
     transfers.insert(0, t);
     _notify();
     final dest = await _uniqueDest(kDownloadsDir, _base(name));
-    final sink = File(dest).openWrite();
+    final part = '$dest.part';
+    final sink = File(part).openWrite();
     var cancelled = false;
     t.onCancel = () => cancelled = true;
     try {
@@ -756,12 +990,16 @@ s.textContent='Listo.';}
       }
       await sink.flush();
       await sink.close();
+      await File(part).rename(dest);
       t.finished = true;
       t.ok = true;
       req.response.write('OK');
     } catch (e) {
       try {
         await sink.close();
+      } catch (_) {}
+      try {
+        await File(part).delete();
       } catch (_) {}
       try {
         await File(dest).delete();
@@ -827,7 +1065,7 @@ s.textContent='Listo.';}
   /// Envía archivos a un dispositivo descubierto (o por IP manual).
   Future<void> sendTo(
       String peerIp, int peerPort, String peerName, List<String> paths) async {
-    for (final p in paths) {
+    for (final p in await expandToFiles(paths)) {
       final file = File(p);
       if (!await file.exists()) continue;
       final total = await file.length();
@@ -933,7 +1171,8 @@ Widget _transferTile(Transfer t, VoidCallback refresh) {
 
 /// Selector de archivos propio (multiselección, apto para TV).
 Future<List<String>> pickFiles(BuildContext context,
-    {String initial = kStorageRoot}) async {
+    {String? initial}) async {
+    initial ??= kStorageRoot;
   final result = await Navigator.push<List<String>>(
     context,
     MaterialPageRoute(builder: (_) => _FilePickerScreen(initial: initial)),
@@ -1043,6 +1282,7 @@ class _FilePickerState extends State<_FilePickerScreen> {
                           padding: const EdgeInsets.symmetric(
                               horizontal: 10, vertical: 4),
                           child: FocusCard(
+                            autofocus: i == 0,
                             onTap: () {
                               if (it.isDir) {
                                 path = it.path;
@@ -1088,6 +1328,19 @@ class _FilePickerState extends State<_FilePickerScreen> {
                       },
                     ),
         ),
+        SafeArea(
+          top: false,
+          child: Padding(
+            padding: const EdgeInsets.all(12),
+            child: FilledButton.icon(
+              icon: const Icon(Icons.check),
+              label: Text('Enviar (${selected.length})'),
+              onPressed: selected.isEmpty
+                  ? null
+                  : () => Navigator.pop(context, selected.toList()),
+            ),
+          ),
+        ),
       ]),
       ),
     );
@@ -1095,12 +1348,18 @@ class _FilePickerState extends State<_FilePickerScreen> {
 }
 
 /// Historial de transferencias (persistido en Store).
-class TransferHistory extends StatelessWidget {
+class TransferHistory extends StatefulWidget {
   const TransferHistory({super.key});
+  @override
+  State<TransferHistory> createState() => _TransferHistoryState();
+}
+
+class _TransferHistoryState extends State<TransferHistory> {
+  late final Future<Map<String, dynamic>> _storeFuture = Store.load();
   @override
   Widget build(BuildContext context) {
     return FutureBuilder<Map<String, dynamic>>(
-      future: Store.load(),
+      future: _storeFuture,
       builder: (c, s) {
         final hist = ((s.data?['netHistory'] as List?) ?? [])
             .cast<Map<String, dynamic>>();
@@ -1147,16 +1406,20 @@ class _LocalPasaState extends State<LocalPasaScreen> {
     super.initState();
     toSend = [...widget.sendPaths];
     node.tick.addListener(_refresh);
-    node.start();
+    node.setService(upload: true, download: true);
   }
 
   void _refresh() {
     if (mounted) setState(() {});
   }
 
+  void _msg(String m) =>
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(m)));
+
   @override
   void dispose() {
     node.tick.removeListener(_refresh);
+    node.setService(upload: false, download: false);
     manualCtrl.dispose();
     super.dispose();
   }
@@ -1180,16 +1443,26 @@ class _LocalPasaState extends State<LocalPasaScreen> {
 
   Future<void> _sendManual() async {
     var text = manualCtrl.text.trim();
-    if (text.isEmpty) return;
+    if (text.isEmpty) {
+      _msg('Escribe la dirección del otro dispositivo (IP o IP:puerto)');
+      return;
+    }
     if (!text.contains(':')) text = '$text:$kLocalHttpPort';
     final parts = text.split(':');
-    final port = int.tryParse(parts.last) ?? kLocalHttpPort;
+    final port = int.tryParse(parts.last);
     final ip = parts.take(parts.length - 1).join(':');
+    final ipOk = RegExp(r'^\d{1,3}(\.\d{1,3}){3}$').hasMatch(ip) &&
+        ip.split('.').every((o) => (int.tryParse(o) ?? 999) <= 255);
+    if (!ipOk || port == null || port < 1 || port > 65535) {
+      _msg('Dirección no válida: usa el formato 192.168.1.50 o 192.168.1.50:48123');
+      return;
+    }
     if (toSend.isEmpty) {
       await _chooseFiles();
       if (toSend.isEmpty) return;
     }
     unawaited(node.sendTo(ip, port, ip, [...toSend]));
+    _msg('Enviando a $ip…');
   }
 
   @override
@@ -1238,7 +1511,16 @@ class _LocalPasaState extends State<LocalPasaScreen> {
                 child: QrImageView(data: node.url, size: 190),
               ),
               const SizedBox(height: 8),
-              Text(node.url, style: const TextStyle(color: kCyan)),
+              SelectableText(node.url,
+                  style: const TextStyle(
+                      color: kCyan, fontWeight: FontWeight.w700)),
+              const SizedBox(height: 8),
+              CopyShareButtons(
+                copyText: node.url,
+                shareText: 'Envíame archivos con MauriExplorerAr en esta '
+                    'dirección (misma WiFi): ${node.url}',
+              ),
+              const SizedBox(height: 8),
               const Text(
                   'Escanea el QR desde otro móvil/PC de la misma WiFi '
                   'para enviar o descargar archivos.',
@@ -1300,10 +1582,14 @@ class _LocalPasaState extends State<LocalPasaScreen> {
             style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
         const SizedBox(height: 6),
         if (peers.isEmpty)
-          const Text(
-              'Buscando… abre MauriExplorerAr (Red local) en el otro '
-              'dispositivo, conectado a la misma WiFi.',
-              style: TextStyle(color: Colors.white70))
+          Text(
+              node.discoveryError ??
+                  'Buscando… abre MauriExplorerAr (Red local) en el otro '
+                      'dispositivo, conectado a la misma WiFi.',
+              style: TextStyle(
+                  color: node.discoveryError != null
+                      ? kGold
+                      : Colors.white70))
         else
           for (final peer in peers)
             Padding(
@@ -1355,6 +1641,7 @@ class _LocalPasaState extends State<LocalPasaScreen> {
             style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
         const TransferHistory(),
       ]),
+      ),
     );
   }
 }
@@ -1410,6 +1697,7 @@ class _InternetPasaState extends State<InternetPasaScreen> {
   int _acked = 0;
   bool _peerPaused = false;
   bool _localPaused = false;
+  bool _recvPausedLocal = false;
   Completer<void>? _readyWait;
   Completer<void>? _receivedWait;
   final List<String> _sendQueue = [];
@@ -1468,16 +1756,31 @@ class _InternetPasaState extends State<InternetPasaScreen> {
           TextButton(
               onPressed: () => Navigator.pop(c, false),
               child: const Text('Cancelar')),
+          TextButton(
+              onPressed: () {
+                ctrl.text = kDefaultWorkerUrl;
+                Navigator.pop(c, true);
+              },
+              child: const Text('Restablecer')),
           FilledButton(
               onPressed: () => Navigator.pop(c, true),
               child: const Text('Guardar')),
         ],
       ),
     );
-    if (ok == true && ctrl.text.trim().isNotEmpty) {
+    if (ok == true) {
       var url = ctrl.text.trim();
       while (url.endsWith('/')) {
         url = url.substring(0, url.length - 1);
+      }
+      final uri = Uri.tryParse(url);
+      if (url.isEmpty ||
+          uri == null ||
+          !(uri.scheme == 'https' || uri.scheme == 'http') ||
+          uri.host.isEmpty) {
+        _setStatus('URL no válida: debe empezar por https:// y tener un '
+            'servidor. Se mantiene la anterior.');
+        return;
       }
       setState(() => workerUrl = url);
       final store = await Store.load();
@@ -1807,10 +2110,20 @@ class _InternetPasaState extends State<InternetPasaScreen> {
       }
       if (!t.cancelled) {
         _dcControl({'t': 'file-done'});
-        await _receivedWait!.future
-            .timeout(const Duration(seconds: 60), onTimeout: () {});
-        t.done = total;
-        t.ok = true;
+        var confirmed = true;
+        await _receivedWait!.future.timeout(const Duration(seconds: 60),
+            onTimeout: () {
+          confirmed = false;
+        });
+        if (t.cancelled) {
+          // cancelado por el receptor mientras esperábamos
+        } else if (confirmed && _acked >= total) {
+          t.done = total;
+          t.ok = true;
+        } else {
+          t.error = 'Sin confirmación completa del receptor '
+              '(${fmtSize(_acked)} de ${fmtSize(total)})';
+        }
       }
     } catch (e) {
       if (!t.cancelled) t.error = '$e';
@@ -1838,7 +2151,7 @@ class _InternetPasaState extends State<InternetPasaScreen> {
           transfers.insert(0, t);
           _receiving = t;
           _recvDest = await _uniqueDest(kDownloadsDir, name);
-          _recvSink = File(_recvDest!).openWrite();
+          _recvSink = File('${_recvDest!}.part').openWrite();
           _lastAckBytes = 0;
           _lastAckAt = DateTime.now();
           t.onCancel = () => _dcControl({'t': 'file-cancel'});
@@ -1871,12 +2184,27 @@ class _InternetPasaState extends State<InternetPasaScreen> {
           await _recvSink?.flush();
           await _recvSink?.close();
           _recvSink = null;
-          if (t != null) {
-            t.done = t.total;
+          if (t != null && _recvDest != null) {
+            final part = File('${_recvDest!}.part');
+            final got = await part.exists() ? await part.length() : 0;
             t.finished = true;
-            t.ok = true;
+            if (got == t.total) {
+              await part.rename(_recvDest!);
+              t.done = t.total;
+              t.ok = true;
+              _setStatus('Recibido ${t.name} en Descargas/MauriExplorerAr');
+            } else {
+              try {
+                await part.delete();
+              } catch (_) {}
+              try {
+                await File(_recvDest!).delete();
+              } catch (_) {}
+              t.error = 'Archivo incompleto: llegaron ${fmtSize(got)} '
+                  'de ${fmtSize(t.total)}';
+              _setStatus('Recepción incompleta de ${t.name}');
+            }
             await _recordNetHistory(t);
-            _setStatus('Recibido ${t.name} en Descargas/MauriExplorerAr');
           }
           _receiving = null;
           _dcControl({'t': 'received'});
@@ -1890,6 +2218,9 @@ class _InternetPasaState extends State<InternetPasaScreen> {
           _recvSink = null;
           if (_recvDest != null) {
             try {
+              await File('${_recvDest!}.part').delete();
+            } catch (_) {}
+            try {
               await File(_recvDest!).delete();
             } catch (_) {}
           }
@@ -1899,7 +2230,18 @@ class _InternetPasaState extends State<InternetPasaScreen> {
             await _recordNetHistory(t);
           }
           _receiving = null;
-          _setStatus('El otro canceló el envío.');
+          // Si éramos el emisor, el receptor canceló: desbloquear la
+          // espera de acuses/confirmación (antes quedaba colgado).
+          if (_sending != null) {
+            _sending!.cancelled = true;
+            if (_readyWait != null && !_readyWait!.isCompleted) {
+              _readyWait!.complete();
+            }
+            if (_receivedWait != null && !_receivedWait!.isCompleted) {
+              _receivedWait!.complete();
+            }
+          }
+          _setStatus('El otro canceló la transferencia.');
           if (mounted) setState(() {});
           break;
         case 'pause':
@@ -1930,7 +2272,25 @@ class _InternetPasaState extends State<InternetPasaScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
+    final busy = _sending != null || _receiving != null || _sendQueue.isNotEmpty;
+    return PopScope(
+      canPop: !busy,
+      onPopInvokedWithResult: (didPop, _) async {
+        if (didPop) return;
+        final ok = await showDialog<bool>(
+          context: context,
+          builder: (c) => AlertDialog(
+            title: const Text('Transferencia en curso'),
+            content: const Text('Hay una transferencia en curso o en cola. Si sales, se interrumpirá. ¿Salir de todas formas?'),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Seguir aquí')),
+              FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Salir')),
+            ],
+          ),
+        );
+        if (ok == true && context.mounted) Navigator.pop(context);
+      },
+      child: Scaffold(
       appBar: AppBar(
         title: const Text('PasaArchivos · Internet'),
         actions: [
@@ -2037,15 +2397,14 @@ class _InternetPasaState extends State<InternetPasaScreen> {
               ),
             if (_receiving != null)
               FilledButton.icon(
-                icon: const Icon(Icons.pause),
-                label: const Text('Pausar recepción'),
-                onPressed: () => _dcControl({'t': 'pause'}),
-              ),
-            if (_receiving != null)
-              FilledButton.icon(
-                icon: const Icon(Icons.play_arrow),
-                label: const Text('Reanudar recepción'),
-                onPressed: () => _dcControl({'t': 'resume'}),
+                icon: Icon(_recvPausedLocal ? Icons.play_arrow : Icons.pause),
+                label: Text(_recvPausedLocal
+                    ? 'Reanudar recepción'
+                    : 'Pausar recepción'),
+                onPressed: () {
+                  setState(() => _recvPausedLocal = !_recvPausedLocal);
+                  _dcControl({'t': _recvPausedLocal ? 'pause' : 'resume'});
+                },
               ),
           ]),
         ],
@@ -2113,6 +2472,11 @@ class _BackgroundKeepAliveCardState extends State<BackgroundKeepAliveCard>
       decoration: card3d(),
       padding: const EdgeInsets.all(16),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        if (KeepAlive.lastError != null) ...[
+          Text(KeepAlive.lastError!,
+              style: const TextStyle(color: kRed, fontWeight: FontWeight.w700)),
+          const SizedBox(height: 10),
+        ],
         Row(children: [
           Icon(exempt == true ? Icons.battery_charging_full : Icons.battery_alert,
               color: exempt == true ? kFolder : kGold, size: 32),
@@ -2209,9 +2573,9 @@ class _ExploreServerState extends State<ExploreServerScreen> {
               const Expanded(child: Text('Servidor explorable',
                   style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold))),
               Switch(
-                value: node.running,
+                value: node.exploreEnabled && node.running,
                 onChanged: (v) async {
-                  if (v) { await node.start(); } else { await node.stop(); }
+                  await node.setService(explore: v);
                   _refresh();
                 },
               ),
@@ -2249,7 +2613,7 @@ class _ExploreServerState extends State<ExploreServerScreen> {
             title: Text(_base(f)),
             subtitle: Text(f, style: const TextStyle(fontSize: 12)),
             trailing: IconButton(icon: const Icon(Icons.close),
-                onPressed: () { node.sharedFolders.remove(f); node.tick.value++; }),
+                onPressed: () { node.sharedFolders.remove(f); node.saveExploreConfig(); node.tick.value++; }),
           ),
         FilledButton.icon(
           icon: const Icon(Icons.create_new_folder),
@@ -2258,6 +2622,7 @@ class _ExploreServerState extends State<ExploreServerScreen> {
             final f = await pickFolder(context, title: 'Carpeta a compartir');
             if (f != null && !node.sharedFolders.contains(f)) {
               node.sharedFolders.add(f);
+              node.saveExploreConfig();
               node.tick.value++;
             }
           },
@@ -2269,7 +2634,7 @@ class _ExploreServerState extends State<ExploreServerScreen> {
               ? 'Pueden subir y borrar dentro de las carpetas compartidas'
               : 'Solo lectura: pueden ver y descargar, no modificar'),
           value: node.exploreWrite,
-          onChanged: (v) { node.exploreWrite = v; node.tick.value++; },
+          onChanged: (v) { node.exploreWrite = v; node.saveExploreConfig(); node.tick.value++; },
         ),
         const SizedBox(height: 8),
         TextField(
@@ -2280,7 +2645,7 @@ class _ExploreServerState extends State<ExploreServerScreen> {
             hintText: 'Vacío = sin PIN',
             border: OutlineInputBorder(),
           ),
-          onChanged: (v) => node.explorePin = v.trim(),
+          onChanged: (v) { node.explorePin = v.trim(); node.saveExploreConfig(); },
         ),
         const SizedBox(height: 20),
         const Text('Por internet (fuera de tu WiFi)',
@@ -2371,10 +2736,10 @@ class _LocalServersState extends State<LocalServersScreen> {
                         TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
               ),
               Switch(
-                value: node.running,
+                value: (node.uploadEnabled || node.downloadEnabled) && node.running,
                 onChanged: (v) async {
                   try {
-                    if (v) { await node.start(); } else { await node.stop(); }
+                    await node.setService(upload: v, download: v);
                   } catch (e) {
                     if (mounted) ScaffoldMessenger.of(context).showSnackBar(
                         SnackBar(content: Text('Servidor HTTP: $e')));
@@ -2384,8 +2749,14 @@ class _LocalServersState extends State<LocalServersScreen> {
               ),
             ]),
             if (node.running) ...[
-              Text('Dirección: ${node.url}',
-                  style: const TextStyle(color: kCyan)),
+              SelectableText('Dirección: ${node.url}',
+                  style: const TextStyle(color: kCyan, fontWeight: FontWeight.w700)),
+              const SizedBox(height: 10),
+              CopyShareButtons(
+                copyText: node.url,
+                shareText: 'Sube o descarga archivos con mi MauriExplorerAr '
+                    'en esta dirección (misma WiFi): ${node.url}',
+              ),
               const SizedBox(height: 10),
               Center(
                 child: Container(
@@ -2453,7 +2824,7 @@ class _LocalServersState extends State<LocalServersScreen> {
                 value: ftp.running,
                 onChanged: (v) async {
                   try {
-                    if (v) { await ftp.start(); } else { await ftp.stop(); }
+                    if (v) { await ftp.start(); ip = await localIp(); } else { await ftp.stop(); }
                   } catch (e) {
                     if (mounted) ScaffoldMessenger.of(context).showSnackBar(
                         SnackBar(content: Text('Servidor FTP: $e')));
@@ -2467,8 +2838,9 @@ class _LocalServersState extends State<LocalServersScreen> {
                   style: const TextStyle(color: kCyan)),
               Text('Usuario: ${ftp.user}   Clave: ${ftp.password}'),
               const Text(
-                  'También acepta acceso anónimo. Raíz: almacenamiento '
-                  'interno. Solo modo pasivo (PASV/EPSV).',
+                  'Sin acceso anónimo: solo con el usuario y la clave de '
+                  'arriba. Raíz: almacenamiento interno. Solo modo '
+                  'pasivo (PASV/EPSV).',
                   style: TextStyle(color: Colors.white70)),
               const SizedBox(height: 10),
               Center(
@@ -2493,6 +2865,7 @@ class _FtpServer {
   static final _FtpServer instance = _FtpServer._();
   _FtpServer._();
   ServerSocket? _server;
+  final Set<Socket> _clients = {};
   final String root = kStorageRoot;
   final String user = 'mauri';
   String password = _randomId().substring(0, 6);
@@ -2514,14 +2887,44 @@ class _FtpServer {
       return;
     }
     port = _server!.port;
-    _server!.listen((socket) => _handleClient(socket), onError: (_) {});
+    _server!.listen((socket) {
+      _clients.add(socket);
+      _handleClient(socket).whenComplete(() => _clients.remove(socket));
+    }, onError: (_) {});
     await KeepAlive.acquire('ftp');
   }
 
   Future<void> stop() async {
     await _server?.close();
     _server = null;
+    // Cerrar también las sesiones ya conectadas: antes seguían
+    // operando tras apagar el servidor.
+    for (final c in [..._clients]) {
+      try {
+        await c.close();
+      } catch (_) {}
+      c.destroy();
+    }
+    _clients.clear();
     await KeepAlive.release('ftp');
+  }
+
+  /// ¿[target] (ya resuelto por _resolve) sigue dentro de la raíz tras
+  /// resolver enlaces simbólicos?
+  Future<bool> _confined(String target) async {
+    try {
+      final realRoot = await Directory(root).resolveSymbolicLinks();
+      var probe = target;
+      while (await FileSystemEntity.type(probe) ==
+              FileSystemEntityType.notFound &&
+          probe != root) {
+        probe = File(probe).parent.path;
+      }
+      final real = await Directory(probe).resolveSymbolicLinks();
+      return real == realRoot || real.startsWith('$realRoot/');
+    } catch (_) {
+      return target == root || target.startsWith('$root/');
+    }
   }
 
   String _resolve(String cwd, String arg) {
@@ -2579,14 +2982,25 @@ class _FtpServer {
           reply('530 Inicia sesión primero');
           continue;
         }
+        if (authed &&
+            const {'CWD', 'LIST', 'NLST', 'RETR', 'STOR', 'DELE', 'RMD', 'MKD', 'RNFR', 'RNTO', 'SIZE', 'MDTM'}
+                .contains(cmd) &&
+            arg.isNotEmpty &&
+            !arg.startsWith('-')) {
+          if (!await _confined(_resolve(cwd, arg))) {
+            reply('550 Ruta no permitida');
+            continue;
+          }
+        }
         switch (cmd) {
           case 'USER':
             pendingUser = arg;
             reply('331 Contraseña requerida');
             break;
           case 'PASS':
-            if (pendingUser.toLowerCase() == 'anonymous' ||
-                (pendingUser == user && arg == password)) {
+            // Sin acceso anónimo: antes cualquiera en la WiFi entraba
+            // con lectura/escritura/borrado de todo el almacenamiento.
+            if (pendingUser == user && arg == password) {
               authed = true;
               reply('230 Sesión iniciada');
             } else {
@@ -2855,6 +3269,7 @@ class _FtpClient {
         .toList();
     final r = await _command(path.isEmpty ? 'LIST' : 'LIST $path');
     if (!r.startsWith('150') && !r.startsWith('125')) {
+      data.destroy();
       throw Exception('LIST rechazado: $r');
     }
     final lines = await collecting;
@@ -2885,20 +3300,34 @@ class _FtpClient {
     if (!r.startsWith('150') && !r.startsWith('125')) {
       throw Exception('RETR rechazado: $r');
     }
-    final sink = File(localPath).openWrite();
+    final part = '$localPath.part';
+    final sink = File(part).openWrite();
     var done = 0;
-    await for (final chunk in data) {
-      if (isCancelled()) {
-        await sink.close();
-        data.destroy();
-        throw Exception('cancelado');
+    try {
+      await for (final chunk in data) {
+        if (isCancelled()) {
+          data.destroy();
+          throw Exception('cancelado');
+        }
+        sink.add(chunk);
+        done += chunk.length;
+        onProgress(done);
       }
-      sink.add(chunk);
-      done += chunk.length;
-      onProgress(done);
+      await sink.close();
+      await _readReply();
+      await File(part).rename(localPath);
+    } catch (e) {
+      try {
+        await sink.close();
+      } catch (_) {}
+      try {
+        await File(part).delete();
+      } catch (_) {}
+      try {
+        await File(localPath).delete();
+      } catch (_) {}
+      rethrow;
     }
-    await sink.close();
-    await _readReply();
   }
 
   Future<void> upload(String localPath, String remoteName,
@@ -2923,8 +3352,8 @@ class _FtpClient {
     await _readReply();
   }
 
-  Future<void> delete(String path) async {
-    final r = await _command('DELE $path');
+  Future<void> delete(String path, {bool isDir = false}) async {
+    final r = await _command(isDir ? 'RMD $path' : 'DELE $path');
     if (!r.startsWith('250')) throw Exception(r);
   }
 
@@ -3057,7 +3486,11 @@ class _FtpClientState extends State<FtpClientScreen> {
         }, isCancelled);
       });
     }
-    await _refresh();
+    try {
+      await _refresh();
+    } catch (_) {
+      // _refresh ya avisó del error
+    }
   }
 
   Future<void> _entryMenu(_RemoteEntry e) async {
@@ -3081,7 +3514,7 @@ class _FtpClientState extends State<FtpClientScreen> {
             onTap: () async {
               Navigator.pop(c);
               try {
-                await client!.delete(e.path);
+                await client!.delete(e.path, isDir: e.isDir);
                 await _refresh();
               } catch (err) {
                 _msg('No se pudo eliminar: $err');
@@ -3264,7 +3697,13 @@ class _DavClient {
           'Authorization': 'Basic ${base64Encode(utf8.encode('$user:$pass'))}',
       };
 
-  String _url(String path) => '$base${path.startsWith('/') ? path : '/$path'}';
+  String _url(String path) {
+    final encoded = path
+        .split('/')
+        .map((seg) => seg.isEmpty ? seg : Uri.encodeComponent(seg))
+        .join('/');
+    return '$base${encoded.startsWith('/') ? encoded : '/$encoded'}';
+  }
 
   Future<List<_RemoteEntry>> list(String path) async {
     final client = HttpClient();
@@ -3341,18 +3780,32 @@ class _DavClient {
       if (resp.statusCode != 200) {
         throw Exception('GET HTTP ${resp.statusCode}');
       }
-      final sink = File(localPath).openWrite();
+      final part = '$localPath.part';
+      final sink = File(part).openWrite();
       var done = 0;
-      await for (final chunk in resp) {
-        if (isCancelled()) {
-          await sink.close();
-          throw Exception('cancelado');
+      try {
+        await for (final chunk in resp) {
+          if (isCancelled()) {
+            throw Exception('cancelado');
+          }
+          sink.add(chunk);
+          done += chunk.length;
+          onProgress(done, resp.contentLength);
         }
-        sink.add(chunk);
-        done += chunk.length;
-        onProgress(done, resp.contentLength);
+        await sink.close();
+        await File(part).rename(localPath);
+      } catch (e) {
+        try {
+          await sink.close();
+        } catch (_) {}
+        try {
+          await File(part).delete();
+        } catch (_) {}
+        try {
+          await File(localPath).delete();
+        } catch (_) {}
+        rethrow;
       }
-      await sink.close();
     } finally {
       client.close(force: true);
     }
@@ -3474,7 +3927,11 @@ class _WebDavState extends State<WebDavClientScreen> {
       await Store.save(store);
       setState(() => status = 'Conectado a $url');
     } catch (e) {
-      setState(() => status = 'Error: $e');
+      setState(() {
+        status = 'Error: $e';
+        client = null;
+        entries = [];
+      });
     } finally {
       if (mounted) setState(() => busy = false);
     }
@@ -3510,8 +3967,7 @@ class _WebDavState extends State<WebDavClientScreen> {
     final files = await pickFiles(context);
     for (final f in files) {
       if (!mounted) return;
-      final remote =
-          '${path.endsWith('/') ? path : '$path/'}${Uri.encodeComponent(_base(f))}';
+      final remote = '${path.endsWith('/') ? path : '$path/'}${_base(f)}';
       await runWithProgress(context, title: 'Subiendo ${_base(f)}',
           task: (onProgress, isCancelled) async {
         await client!.upload(f, remote, (done, total) {
@@ -3520,7 +3976,11 @@ class _WebDavState extends State<WebDavClientScreen> {
         }, isCancelled);
       });
     }
-    await _refresh();
+    try {
+      await _refresh();
+    } catch (_) {
+      // _refresh ya avisó del error
+    }
   }
 
   Future<void> _entryMenu(_RemoteEntry e) async {
@@ -3698,6 +4158,11 @@ class _SftpSmbState extends State<SftpSmbScreen> {
   }
 
   Future<void> _save() async {
+    if (hostCtrl.text.trim().isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('Escribe el servidor (IP o nombre) antes de guardar')));
+      return;
+    }
     final store = await Store.load();
     store['sftpSmbLast'] = {
       'protocol': protocol,
@@ -3872,6 +4337,7 @@ class _InternetExploreState extends State<InternetExploreScreen> {
   bool remoteWrite = false;
   // Transferencia de archivo (descarga del invitado / subida si escritura)
   IOSink? _sink;
+  String? _recvDestPath;
   String? _recvName;
   int _recvTotal = 0, _recvDone = 0;
   Completer<void>? _readyWait;
@@ -3882,17 +4348,36 @@ class _InternetExploreState extends State<InternetExploreScreen> {
   void initState() {
     super.initState();
     KeepAlive.acquire('explorar-internet');
-    Store.load().then((s) {
+    _init();
+  }
+
+  Future<void> _init() async {
+    // Esperar la URL guardada antes de crear la sala: antes el
+    // anfitrión creaba la sala en el Worker por defecto y el invitado
+    // entraba en otro servidor.
+    try {
+      final s = await Store.load();
       final u = s['pasaWorkerUrl'] as String?;
-      if (u != null && u.isNotEmpty && mounted) setState(() => workerUrl = u);
-    });
-    if (widget.host) _createRoom();
+      if (u != null && u.isNotEmpty && mounted) {
+        setState(() => workerUrl = u);
+      }
+    } catch (_) {}
+    if (widget.host && mounted) _createRoom();
   }
 
   @override
   void dispose() {
     KeepAlive.release('explorar-internet');
     _ping?.cancel();
+    _sink?.close();
+    if (_recvDestPath != null) {
+      try {
+        File('${_recvDestPath!}.part').deleteSync();
+      } catch (_) {}
+      try {
+        File(_recvDestPath!).deleteSync();
+      } catch (_) {}
+    }
     _dc?.close();
     _pc?.close();
     _ws?.close();
@@ -3930,6 +4415,19 @@ class _InternetExploreState extends State<InternetExploreScreen> {
   Future<void> _join(String room) async {
     room = room.trim().toUpperCase();
     if (room.length < 4) { _st('Escribe el código.'); return; }
+    // Cerrar la conexión anterior antes de reconectar (p. ej. tras un
+    // PIN incorrecto): antes quedaban dos WebSockets y un PC viejo.
+    _ping?.cancel();
+    try { await _dc?.close(); } catch (_) {}
+    try { await _pc?.close(); } catch (_) {}
+    try { await _ws?.close(); } catch (_) {}
+    _dc = null;
+    _pc = null;
+    _ws = null;
+    _remoteSet = false;
+    _pendingIce.clear();
+    connected = false;
+    pinOk = false;
     setState(() => code = room);
     _st(widget.host
         ? 'Sala $room creada. Comparte el código o el QR; esperando al otro dispositivo…'
@@ -4068,7 +4566,29 @@ class _InternetExploreState extends State<InternetExploreScreen> {
     if (relPath.split('/').contains('..')) return null;
     final root = node.sharedFolders[idx];
     final target = relPath.isEmpty ? root : '$root/$relPath';
-    return target.startsWith(root) ? target : null;
+    return (target == root || target.startsWith('$root/')) ? target : null;
+  }
+
+  /// _confined + resolución de enlaces simbólicos.
+  Future<String?> _confinedReal(int idx, String relPath) async {
+    final target = _confined(idx, relPath);
+    if (target == null) return null;
+    try {
+      final root = node.sharedFolders[idx];
+      final realRoot = await Directory(root).resolveSymbolicLinks();
+      var probe = target;
+      while (await FileSystemEntity.type(probe) ==
+              FileSystemEntityType.notFound &&
+          probe != root) {
+        probe = File(probe).parent.path;
+      }
+      final real = await Directory(probe).resolveSymbolicLinks();
+      return (real == realRoot || real.startsWith('$realRoot/'))
+          ? target
+          : null;
+    } catch (_) {
+      return target;
+    }
   }
 
   Future<void> _hostList(int idx, String relPath) async {
@@ -4079,7 +4599,7 @@ class _InternetExploreState extends State<InternetExploreScreen> {
       ]});
       return;
     }
-    final target = _confined(idx, relPath);
+    final target = await _confinedReal(idx, relPath);
     if (target == null) { _send({'t': 'explore-error', 'msg': 'Ruta no permitida'}); return; }
     final out = <Map<String, dynamic>>[];
     try {
@@ -4125,7 +4645,10 @@ class _InternetExploreState extends State<InternetExploreScreen> {
       }
       await raf.close();
       _send({'t': 'file-done'});
-    } catch (_) {}
+    } catch (e) {
+      _send({'t': 'explore-error', 'msg': 'No se pudo enviar el archivo: $e'});
+      _st('Error enviando: $e');
+    }
   }
 
   Future<void> _onMsg(RTCDataChannelMessage message) async {
@@ -4166,12 +4689,16 @@ class _InternetExploreState extends State<InternetExploreScreen> {
         break;
       case 'explore-get':
         if (!pinOk) return;
-        final target = _confined((msg['root'] as num?)?.toInt() ?? -1, '${msg['rel'] ?? ''}');
-        if (target != null && await File(target).exists()) await _sendFile(target);
+        final target = await _confinedReal((msg['root'] as num?)?.toInt() ?? -1, '${msg['rel'] ?? ''}');
+        if (target != null && await File(target).exists()) {
+          await _sendFile(target);
+        } else {
+          _send({'t': 'explore-error', 'msg': 'Archivo no encontrado'});
+        }
         break;
       case 'explore-delete':
         if (!pinOk || !node.exploreWrite) return;
-        final target = _confined((msg['root'] as num?)?.toInt() ?? -1, '${msg['rel'] ?? ''}');
+        final target = await _confinedReal((msg['root'] as num?)?.toInt() ?? -1, '${msg['rel'] ?? ''}');
         if (target != null && '${msg['rel']}'.isNotEmpty) {
           try { await deleteEntity(target); } catch (_) {}
           await _hostList((msg['root'] as num).toInt(), '${msg['parent'] ?? ''}');
@@ -4179,7 +4706,7 @@ class _InternetExploreState extends State<InternetExploreScreen> {
         break;
       case 'explore-put':
         if (!pinOk || !node.exploreWrite) return;
-        _putDir = _confined((msg['root'] as num?)?.toInt() ?? -1, '${msg['rel'] ?? ''}');
+        _putDir = await _confinedReal((msg['root'] as num?)?.toInt() ?? -1, '${msg['rel'] ?? ''}');
         break;
       case 'file-meta':
         _recvName = _base('${msg['name'] ?? 'archivo'}');
@@ -4187,8 +4714,8 @@ class _InternetExploreState extends State<InternetExploreScreen> {
         _recvDone = 0;
         _acked = 0;
         final dir = widget.host && _putDir != null ? _putDir! : kDownloadsDir;
-        final dest = await _uniqueDest(dir, _recvName!);
-        _sink = File(dest).openWrite();
+        _recvDestPath = await _uniqueDest(dir, _recvName!);
+        _sink = File('${_recvDestPath!}.part').openWrite();
         _st('Recibiendo $_recvName…');
         _send({'t': 'ready'});
         break;
@@ -4204,7 +4731,26 @@ class _InternetExploreState extends State<InternetExploreScreen> {
         await _sink?.close();
         _sink = null;
         _putDir = null;
-        _st(widget.host ? 'Archivo recibido en la carpeta compartida.' : 'Descargado $_recvName en Descargas/MauriExplorerAr');
+        if (_recvDestPath != null) {
+          final part = File('${_recvDestPath!}.part');
+          final got = await part.exists() ? await part.length() : 0;
+          if (got == _recvTotal) {
+            await part.rename(_recvDestPath!);
+            _st(widget.host
+                ? 'Archivo recibido en la carpeta compartida.'
+                : 'Descargado $_recvName en Descargas/MauriExplorerAr');
+          } else {
+            try {
+              await part.delete();
+            } catch (_) {}
+            try {
+              await File(_recvDestPath!).delete();
+            } catch (_) {}
+            _st('Archivo incompleto: llegaron ${fmtSize(got)} de '
+                '${fmtSize(_recvTotal)}. Inténtalo de nuevo.');
+          }
+          _recvDestPath = null;
+        }
         if (!widget.host) _send({'t': 'explore-list', 'root': rootIdx, 'rel': rel});
         break;
     }
@@ -4239,6 +4785,8 @@ class _InternetExploreState extends State<InternetExploreScreen> {
             const SizedBox(height: 10),
             Center(child: Container(color: Colors.white, padding: const EdgeInsets.all(10),
                 child: QrImageView(data: code!, size: 180))),
+            const Center(child: Text('El QR contiene solo el código de la sala',
+                style: TextStyle(color: Colors.white70, fontSize: 12))),
             const SizedBox(height: 10),
             CopyShareButtons(
               copyText: code!,
@@ -4277,18 +4825,47 @@ class _InternetExploreState extends State<InternetExploreScreen> {
                   }
                 }),
           for (final e in entries)
-            ListTile(
-              leading: Icon(e['dir'] == true ? Icons.folder : Icons.insert_drive_file,
-                  color: e['dir'] == true ? kFolder : kCyan, size: 36),
-              title: Text('${e['name']}'),
-              subtitle: Text(e['dir'] == true ? 'Carpeta' : fmtSize((e['size'] as num?)?.toInt() ?? 0)),
-              trailing: remoteWrite && rootIdx >= 0
-                  ? IconButton(icon: const Icon(Icons.delete), onPressed: () {
-                      final childRel = rel.isEmpty ? '${e['name']}' : '$rel/${e['name']}';
-                      _send({'t': 'explore-delete', 'root': rootIdx, 'rel': childRel, 'parent': rel});
-                    })
-                  : null,
-              onTap: () => _guestOpen(e),
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              child: FocusCard(
+                onTap: () => _guestOpen(e),
+                child: Row(children: [
+                  Icon(
+                      e['dir'] == true
+                          ? Icons.folder
+                          : Icons.insert_drive_file,
+                      color: e['dir'] == true ? kFolder : kCyan,
+                      size: 36),
+                  const SizedBox(width: 12),
+                  Expanded(
+                      child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                        Text('${e['name']}',
+                            maxLines: 1, overflow: TextOverflow.ellipsis),
+                        Text(
+                            e['dir'] == true
+                                ? 'Carpeta'
+                                : fmtSize((e['size'] as num?)?.toInt() ?? 0),
+                            style: const TextStyle(
+                                color: Colors.white70, fontSize: 12)),
+                      ])),
+                  if (remoteWrite && rootIdx >= 0)
+                    IconButton(
+                        icon: const Icon(Icons.delete),
+                        onPressed: () {
+                          final childRel = rel.isEmpty
+                              ? '${e['name']}'
+                              : '$rel/${e['name']}';
+                          _send({
+                            't': 'explore-delete',
+                            'root': rootIdx,
+                            'rel': childRel,
+                            'parent': rel
+                          });
+                        }),
+                ]),
+              ),
             ),
           if (connected && remoteWrite && rootIdx >= 0)
             FilledButton.icon(icon: const Icon(Icons.upload), label: const Text('Subir archivo aquí'),
