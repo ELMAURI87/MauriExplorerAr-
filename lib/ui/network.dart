@@ -127,37 +127,52 @@ Future<String> _uniqueDest(String dir, String name) async {
   }
 }
 
-/// Hoja de compartir propia: PasaArchivos (dentro de la app) o Android.
+/// Compartir: diálogo Material sencillo (v2.0.12). La hoja inferior
+/// eléctrica salía en blanco en el teléfono de Mauricio tras seleccionar
+/// uno o varios, pese al parche de altura de v2.0.11; se cambia el
+/// enfoque: showDialog con botones Material planos, sin ElectricMenuSheet
+/// ni ElectricTap, para que las dos opciones se vean siempre.
 Future<void> showShareSheet(BuildContext context, List<String> paths) async {
   if (paths.isEmpty) return;
-  await showModalBottomSheet<void>(
+  final choice = await showDialog<String>(
     context: context,
-    backgroundColor: Colors.transparent,
-    isScrollControlled: true,
-    builder: (c) => ElectricMenuSheet(title: 'Compartir', children: [
-      ElectricMenuItem(
-        icon: Icons.send,
-        label: 'PasaArchivos (dentro de la app)',
-        subtitle: 'Red local o internet, directo sin servidores',
-        autofocus: true,
-        onTap: () {
-          Navigator.pop(c);
-          Navigator.push(context,
-              MaterialPageRoute(builder: (_) => PasaShareScreen(paths: paths)));
-        },
+    builder: (c) => AlertDialog(
+      title: const Text('Compartir'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text('${paths.length} elemento(s) seleccionado(s)'),
+          const SizedBox(height: 16),
+          FilledButton.icon(
+            autofocus: true,
+            icon: const Icon(Icons.send),
+            label: const Text('PasaArchivos (dentro de la app)'),
+            onPressed: () => Navigator.pop(c, 'pasa'),
+          ),
+          const SizedBox(height: 10),
+          FilledButton.icon(
+            icon: const Icon(Icons.share),
+            label: const Text('Compartir de Android'),
+            onPressed: () => Navigator.pop(c, 'android'),
+          ),
+        ],
       ),
-      ElectricMenuItem(
-        icon: Icons.share,
-        label: 'Compartir de Android',
-        subtitle: 'WhatsApp, Telegram, correo…',
-        color: kGold,
-        onTap: () {
-          Navigator.pop(c);
-          Share.shareXFiles(paths.map((p) => XFile(p)).toList());
-        },
-      ),
-    ]),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(c),
+          child: const Text('Cancelar'),
+        ),
+      ],
+    ),
   );
+  if (!context.mounted || choice == null) return;
+  if (choice == 'pasa') {
+    await Navigator.push(context,
+        MaterialPageRoute(builder: (_) => PasaShareScreen(paths: paths)));
+  } else {
+    await Share.shareXFiles(paths.map((p) => XFile(p)).toList());
+  }
 }
 
 /// Elegir cómo enviar con PasaArchivos: local o internet.

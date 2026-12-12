@@ -211,3 +211,11 @@ versión encima de la anterior sin desinstalar y sin perder datos.
   ConstrainedBox + SingleChildScrollView + Column, altura determinista.
 - Al elegir una opción se espera a que la hoja se cierre antes de abrir
   diálogo u otra hoja, para no dejar rutas vacías. Misma firma estable.
+
+## v2.0.12 (2026-12-12) — Compartir como diálogo
+- Compartir seguía en blanco en v2.0.11 pese al parche de altura de la
+  hoja. Cambio de enfoque: showShareSheet (network.dart) ahora es un
+  AlertDialog Material sencillo con dos FilledButton (PasaArchivos /
+  Compartir de Android) y Cancelar, sin ElectricMenuSheet/ElectricTap.
+  explorer.dart delega en showShareSheet; búsqueda ya lo usaba.
+  Misma firma estable de siempre.

@@ -221,15 +221,7 @@ class _ES extends State<ExplorerScreen> {
     color: t.startsWith('Eliminar')?kRed:(t=='Compartir'?kGold:kCyan),
     onTap:() async { Navigator.pop(c); await Future<void>.delayed(const Duration(milliseconds:280)); f(); });
   void _msg(String m)=>ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text(m)));
-  Future<void> _share(List<String> paths) async {
-    await showModalBottomSheet(context:context, backgroundColor:Colors.transparent, isScrollControlled:true,
-      builder:(c)=>ElectricMenuSheet(title:'Compartir', children:[
-      ElectricMenuItem(icon:Icons.send, label:'PasaArchivos (dentro de la app)', autofocus:true,
-        subtitle:'Red local o internet, directo', onTap:(){ Navigator.pop(c);
-          Navigator.push(context, MaterialPageRoute(builder:(_)=>PasaShareScreen(paths:paths))); }),
-      ElectricMenuItem(icon:Icons.share, label:'Compartir de Android', color:kGold,
-        onTap:(){ Navigator.pop(c); Share.shareXFiles(paths.map((p)=>XFile(p)).toList()); }),
-    ])); }
+  Future<void> _share(List<String> paths) => showShareSheet(context, paths);
   Future<void> _rename(FileItem it) async { final ctrl=TextEditingController(text:it.name);
     final ok=await showDialog<bool>(context:context, builder:(c)=>AlertDialog(title:const Text('Renombrar'),
       content:TextField(controller:ctrl, autofocus:true),
