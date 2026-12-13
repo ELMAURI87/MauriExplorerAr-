@@ -5108,6 +5108,7 @@ class _InternetExploreState extends State<InternetExploreScreen> {
           workerUrl = base;
           routeLabel = PasaRoutes.labelFor(base);
           await PasaRoutes.remember(base);
+          if (mounted) setState(() {});
           break;
         } catch (e) {
           lastErr = e;
@@ -5115,6 +5116,9 @@ class _InternetExploreState extends State<InternetExploreScreen> {
       }
       if (sock == null) throw lastErr ?? Exception('ninguna ruta respondió');
       _ws = sock;
+      _st(widget.host
+          ? 'Sala $room creada por la ruta $routeLabel. Comparte el código o el QR; esperando al otro dispositivo…'
+          : 'Entrando en la sala $room por la ruta $routeLabel…');
       _ws!.listen(_onSignal, onError: (Object e) => _st('Señalización: $e'));
       _ping = Timer.periodic(const Duration(seconds: 25), (_) {
         try { _ws?.add(jsonEncode({'type': 'ping'})); } catch (_) {}
@@ -5574,10 +5578,15 @@ class _InternetExploreState extends State<InternetExploreScreen> {
             CopyShareButtons(
               copyText: code!,
               copiedMessage: 'Código copiado',
+              // v2.0.21: el texto compartido lleva la ruta que
+              // respondió; el invitado entra por el código y su
+              // app rota sola si su ruta no responde (todas las
+              // rutas llegan a la misma sala).
               shareText: 'Explora las carpetas compartidas de mi '
                   'MauriExplorerAr por internet: abre Red > Servidor para '
                   'explorar > Explorar otro dispositivo por internet y '
-                  'mete este código: $code',
+                  'mete este código: $code'
+                  '${routeLabel.isEmpty ? '' : ' (sala creada por la ruta $routeLabel: $workerUrl)'}',
             ),
             const SizedBox(height: 10),
           ],
