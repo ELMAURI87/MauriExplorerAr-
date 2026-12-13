@@ -1,3 +1,4 @@
+import 'dart:async' show FutureOr;
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -1103,6 +1104,127 @@ class ElectricMenuItem extends StatelessWidget {
           ),
         ),
       );
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Menú de elemento como DIÁLOGO (v2.0.18). La hoja inferior eléctrica
+// (ElectricMenuSheet) volvió a salir vacía en el teléfono de Mauricio al
+// pulsar el ⋮ de un elemento (v2.0.17), igual que pasó en v2.0.10–v2.0.12
+// con Compartir: en su teléfono la hoja se pinta sin contenido. Los
+// diálogos (Compartir v2.0.12, Eliminar, Renombrar) sí funcionan siempre,
+// así que el menú ⋮ pasa a diálogo: altura explícita, lista desplazable
+// de opciones planas y, si la construcción de opciones fallara, el error
+// se muestra dentro del propio menú en vez de una hoja vacía.
+// ─────────────────────────────────────────────────────────────────────────────
+class MenuOption {
+  final IconData icon;
+  final String label;
+  final Color color;
+  final bool destructive;
+  final FutureOr<void> Function() action;
+  const MenuOption(this.icon, this.label, this.action,
+      {this.color = kCyan, this.destructive = false});
+}
+
+/// Muestra el menú de un elemento como diálogo y devuelve la opción
+/// elegida (o null si se cancela). Nunca devuelve una pantalla vacía:
+/// sin opciones muestra [error] o un aviso visible.
+Future<MenuOption?> showItemMenuDialog(
+  BuildContext context, {
+  required String title,
+  String? subtitle,
+  required List<MenuOption> options,
+  String? error,
+}) {
+  return showDialog<MenuOption>(
+    context: context,
+    builder: (c) {
+      final h = MediaQuery.sizeOf(c).height;
+      final firstFocus = options.indexWhere((o) => !o.destructive);
+      return Dialog(
+        backgroundColor: const Color(0xFF07203C),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(24),
+          side: BorderSide(color: kCyan.withOpacity(.55), width: 1.4),
+        ),
+        insetPadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 24),
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxWidth: 560, maxHeight: h * .78),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 16, 20, 4),
+                child: Text(title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                        fontSize: 17,
+                        fontWeight: FontWeight.w800,
+                        color: Colors.white)),
+              ),
+              if (subtitle != null)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 0, 20, 4),
+                  child: Text(subtitle,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                          fontSize: 12.5,
+                          color: Colors.white.withOpacity(.62))),
+                ),
+              const Divider(height: 16),
+              if (options.isEmpty)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 8, 20, 16),
+                  child: Text(
+                    error != null
+                        ? 'No se pudo construir el menú: $error'
+                        : 'Este elemento no tiene opciones disponibles.',
+                    style: const TextStyle(color: kRed, fontSize: 14),
+                  ),
+                )
+              else
+                Flexible(
+                  child: ListView.separated(
+                    shrinkWrap: true,
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    itemCount: options.length,
+                    separatorBuilder: (_, __) => const SizedBox(height: 2),
+                    itemBuilder: (_, i) {
+                      final o = options[i];
+                      return ListTile(
+                        autofocus: i == firstFocus,
+                        shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14)),
+                        leading: Icon(o.icon,
+                            color: o.destructive ? kRed : o.color, size: 26),
+                        title: Text(o.label,
+                            style: TextStyle(
+                                fontSize: 16,
+                                fontWeight: FontWeight.w700,
+                                color: o.destructive ? kRed : Colors.white)),
+                        trailing: const Icon(Icons.chevron_right,
+                            color: Colors.white38, size: 22),
+                        onTap: () => Navigator.pop(c, o),
+                      );
+                    },
+                  ),
+                ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 6, 12, 12),
+                child: TextButton(
+                  onPressed: () => Navigator.pop(c),
+                  child: const Text('Cancelar'),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    },
+  );
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

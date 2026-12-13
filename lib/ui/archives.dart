@@ -410,12 +410,26 @@ class _FolderPickerState extends State<_FolderPickerScreen> {
   bool loading = true;
   String? error;
 
+  StreamSubscription<List<VolumeInfo>>? _volSub;
+
   @override
   void initState() {
     super.initState();
     path = widget.initial;
     storageRoots().then((r) { if (mounted) setState(() => roots = r); });
+    // USB/SD en vivo: conectar una memoria con el selector abierto la
+    // hace aparecer como destino sin salir de Mover/Copiar.
+    _volSub = Native.volumeEvents.listen((_) async {
+      final r = await storageRoots();
+      if (mounted) setState(() => roots = r);
+    }, onError: (_) {});
     _load();
+  }
+
+  @override
+  void dispose() {
+    _volSub?.cancel();
+    super.dispose();
   }
 
   Future<void> _load() async {

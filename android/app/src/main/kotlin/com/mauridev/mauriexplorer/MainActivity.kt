@@ -17,7 +17,12 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
+import android.content.BroadcastReceiver
+import android.content.IntentFilter
+import android.os.storage.StorageManager
+import android.os.storage.StorageVolume
 import java.io.File
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -33,8 +38,115 @@ import java.io.ByteArrayOutputStream
 import java.security.MessageDigest
 import java.util.zip.ZipFile
 class MainActivity: FlutterActivity() {
+  // ── Volúmenes extraíbles (v2.0.18): USB OTG y SD ──────────────────────
+  // Antes "volumes" solo escaneaba /storage al arrancar: una USB
+  // conectada con la app abierta no aparecía nunca. Ahora se enumeran
+  // con StorageManager (incluye USB OTG) y los cambios de montaje se
+  // avisan en vivo a Dart por el EventChannel mauriexplorer/volumes.
+  private var volumeSink: EventChannel.EventSink? = null
+  private var volumeCallback: StorageManager.StorageVolumeCallback? = null
+  private var mediaReceiver: BroadcastReceiver? = null
+
+  private fun volumeDir(v: StorageVolume): File? =
+    if (Build.VERSION.SDK_INT >= 30) v.directory else null
+
+  private fun storageVolumesInfo(): List<Map<String, Any?>> {
+    val out = mutableListOf<Map<String, Any?>>()
+    val seen = mutableSetOf<String>()
+    try {
+      val sm = getSystemService(Context.STORAGE_SERVICE) as StorageManager
+      for (v in sm.storageVolumes) {
+        val dir = volumeDir(v) ?: continue
+        val path = dir.absolutePath
+        if (!seen.add(path)) continue
+        var total = 0L; var avail = 0L
+        try { val fs = StatFs(path); total = fs.totalBytes; avail = fs.availableBytes } catch (e: Exception) {}
+        out.add(mapOf(
+          "path" to path,
+          "name" to (v.getDescription(this) ?: path.split("/").last()),
+          "removable" to v.isRemovable,
+          "primary" to v.isPrimary,
+          "state" to (if (Build.VERSION.SDK_INT >= 29) v.state else Environment.getExternalStorageState(dir)),
+          "totalBytes" to total,
+          "availableBytes" to avail))
+      }
+    } catch (e: Exception) {}
+    if (out.isEmpty()) {
+      // Respaldo (API < 30 o fallo de StorageManager): escaneo de /storage.
+      val primary = Environment.getExternalStorageDirectory().absolutePath
+      out.add(mapOf("path" to primary, "name" to "Interno", "removable" to false,
+        "primary" to true, "state" to "mounted", "totalBytes" to 0L, "availableBytes" to 0L))
+      seen.add(primary)
+      File("/storage").listFiles()?.forEach {
+        if (it.isDirectory && it.name != "emulated" && it.name != "self" && seen.add(it.absolutePath)) {
+          var total = 0L; var avail = 0L
+          try { val fs = StatFs(it.absolutePath); total = fs.totalBytes; avail = fs.availableBytes } catch (e: Exception) {}
+          out.add(mapOf("path" to it.absolutePath, "name" to it.name, "removable" to true,
+            "primary" to false, "state" to Environment.getExternalStorageState(it),
+            "totalBytes" to total, "availableBytes" to avail))
+        }
+      }
+    }
+    return out
+  }
+
+  private fun pushVolumes() {
+    val sink = volumeSink ?: return
+    Handler(Looper.getMainLooper()).post { sink.success(storageVolumesInfo()) }
+  }
+
+  private fun registerVolumeWatchers() {
+    if (Build.VERSION.SDK_INT >= 30 && volumeCallback == null) {
+      val sm = getSystemService(Context.STORAGE_SERVICE) as StorageManager
+      val cb = object : StorageManager.StorageVolumeCallback() {
+        override fun onStateChanged(volume: StorageVolume) { pushVolumes() }
+      }
+      volumeCallback = cb
+      sm.registerStorageVolumeCallback(mainExecutor, cb)
+    }
+    if (mediaReceiver == null) {
+      val r = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) { pushVolumes() }
+      }
+      mediaReceiver = r
+      val f = IntentFilter().apply {
+        addAction(Intent.ACTION_MEDIA_MOUNTED)
+        addAction(Intent.ACTION_MEDIA_UNMOUNTED)
+        addAction(Intent.ACTION_MEDIA_EJECT)
+        addAction(Intent.ACTION_MEDIA_REMOVED)
+        addDataScheme("file")
+      }
+      registerReceiver(r, f)
+    }
+  }
+
+  override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+    super.onActivityResult(requestCode, resultCode, data)
+    if (requestCode == 4814 && resultCode == RESULT_OK) {
+      val uri = data?.data
+      if (uri != null) {
+        try {
+          contentResolver.takePersistableUriPermission(uri,
+            Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+          getSharedPreferences("volumes", Context.MODE_PRIVATE).edit()
+            .putString(uri.toString(), uri.toString()).apply()
+        } catch (e: Exception) {}
+      }
+      pushVolumes()
+    }
+  }
+
   override fun configureFlutterEngine(engine: FlutterEngine) {
     super.configureFlutterEngine(engine)
+    EventChannel(engine.dartExecutor.binaryMessenger, "mauriexplorer/volumes")
+      .setStreamHandler(object : EventChannel.StreamHandler {
+        override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
+          volumeSink = events
+          registerVolumeWatchers()
+          pushVolumes()
+        }
+        override fun onCancel(arguments: Any?) { volumeSink = null }
+      })
     MethodChannel(engine.dartExecutor.binaryMessenger, "mauriexplorer/native").setMethodCallHandler { call, result ->
       when (call.method) {
         "hasAllFiles" -> result.success(if (Build.VERSION.SDK_INT>=30) Environment.isExternalStorageManager() else true)
@@ -51,9 +163,32 @@ class MainActivity: FlutterActivity() {
               "usedBytes" to (total - available), "path" to path))
           } catch(e: Exception) { result.success(mapOf("totalBytes" to 0L,
             "availableBytes" to 0L, "usedBytes" to 0L, "path" to path)) } }
-        "volumes" -> { val v = mutableListOf("/storage/emulated/0")
-          File("/storage").listFiles()?.forEach { if (it.isDirectory && it.name!="emulated" && it.name!="self") v.add(it.absolutePath) }
-          result.success(v) }
+        "volumes" -> {
+          result.success(storageVolumesInfo().map { it["path"] as String }) }
+        "storageVolumes" -> result.success(storageVolumesInfo())
+        "requestVolumeAccess" -> {
+          // Concesión SAF para un volumen extraíble sin acceso directo:
+          // selector del sistema sobre ese volumen y permiso persistente.
+          val path = call.argument<String>("path") ?: ""
+          var launched = false
+          if (Build.VERSION.SDK_INT >= 29) {
+            try {
+              val sm = getSystemService(Context.STORAGE_SERVICE) as StorageManager
+              val vol = sm.storageVolumes.firstOrNull { volumeDir(it)?.absolutePath == path }
+              if (vol != null) {
+                startActivityForResult(vol.createOpenDocumentTreeIntent(), 4814)
+                launched = true
+              }
+            } catch (e: Exception) {}
+          }
+          if (!launched) {
+            try {
+              startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), 4814)
+              launched = true
+            } catch (e: Exception) {}
+          }
+          result.success(launched)
+        }
         "installApk" -> { val f = File(call.argument<String>("path")!!)
           val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", f)
           startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive")

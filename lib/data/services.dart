@@ -7,6 +7,33 @@ class Native {
   static Future<bool> hasAllFiles() async => await _c.invokeMethod<bool>('hasAllFiles') ?? false;
   static Future<void> requestAllFiles() => _c.invokeMethod('requestAllFiles');
   static Future<List<String>> volumes() async => (await _c.invokeMethod<List>('volumes'))?.cast<String>() ?? ['/storage/emulated/0'];
+
+  /// Volúmenes reales vía StorageManager (v2.0.18): interno, SD y USB
+  /// OTG con nombre, estado y espacio. Antes solo se escaneaba /storage
+  /// al arrancar y una USB conectada después no aparecía.
+  static Future<List<VolumeInfo>> storageVolumes() async {
+    try {
+      final r = await _c.invokeMethod<List>('storageVolumes');
+      return (r ?? []).map((e) => VolumeInfo.fromMap(Map<String,dynamic>.from(e as Map))).toList();
+    } catch (_) {
+      return [const VolumeInfo(path: '/storage/emulated/0', name: 'Interno',
+          removable: false, primary: true, state: 'mounted')];
+    }
+  }
+
+  /// Cambios de montaje/desmontaje en vivo (conectar o quitar una USB
+  /// con la app abierta refresca Local y los selectores sin reiniciar).
+  static const _volEvents = EventChannel('mauriexplorer/volumes');
+  static Stream<List<VolumeInfo>> get volumeEvents => _volEvents
+      .receiveBroadcastStream()
+      .map((e) => (e as List? ?? [])
+          .map((m) => VolumeInfo.fromMap(Map<String,dynamic>.from(m as Map)))
+          .toList());
+
+  /// Pide la concesión SAF del sistema para un volumen sin acceso
+  /// directo; el permiso queda persistente en el teléfono.
+  static Future<bool> requestVolumeAccess(String path) async =>
+      await _c.invokeMethod<bool>('requestVolumeAccess', {'path': path}) ?? false;
   static Future<void> installApk(String p) => _c.invokeMethod('installApk', {'path': p});
   static Future<Map<String,dynamic>> apkInfo(String p) async => Map<String,dynamic>.from(await _c.invokeMethod('apkInfo', {'path': p}) ?? {});
   static Future<bool> openWith(String p, String mime) async =>
@@ -33,6 +60,48 @@ class Native {
   static Future<Uint8List?> thumbnail(String path) async =>
       await _c.invokeMethod<Uint8List>('thumbnail', {'path': path});
 }
+/// Volumen de almacenamiento detectado (interno, SD, USB OTG).
+class VolumeInfo {
+  final String path;
+  final String name;
+  final bool removable;
+  final bool primary;
+  final String state;
+  final int totalBytes;
+  final int availableBytes;
+  const VolumeInfo({required this.path, required this.name,
+      required this.removable, required this.primary, required this.state,
+      this.totalBytes = 0, this.availableBytes = 0});
+  factory VolumeInfo.fromMap(Map<String,dynamic> m) => VolumeInfo(
+        path: m['path'] as String? ?? '',
+        name: m['name'] as String? ?? '',
+        removable: m['removable'] as bool? ?? false,
+        primary: m['primary'] as bool? ?? false,
+        state: m['state'] as String? ?? '',
+        totalBytes: (m['totalBytes'] as num?)?.toInt() ?? 0,
+        availableBytes: (m['availableBytes'] as num?)?.toInt() ?? 0,
+      );
+  bool get mounted => state == 'mounted' || state == 'mounted_ro';
+  /// Etiqueta visible: nombre del volumen si lo hay; si no, USB/SD.
+  String get label {
+    if (primary) return 'Interno';
+    final n = name.trim();
+    if (n.isNotEmpty && n != path.split('/').last) return n;
+    return 'USB / SD';
+  }
+}
+
+/// ¿Se puede leer el volumen con acceso directo a archivos? Si no,
+/// la UI ofrece conceder el acceso SAF del sistema.
+Future<bool> volumeReadable(String path) async {
+  try {
+    await Directory(path).list(followLinks: false).take(1).toList();
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
 /// Raíz del almacenamiento primario real (usuario 0 en casi todos,
 /// pero en multiusuario/perfil de trabajo puede ser emulated/10).
 /// Se fija al arrancar desde Native.volumes(); antes todo apuntaba
@@ -196,20 +265,23 @@ Future<List<FileItem>> listDir(String path, {bool hidden=false, SortMode sort=So
 }
 /// Raíces navegables: almacenamiento interno + SD/USB detectados.
 /// Devuelve pares (ruta, etiqueta). Incluye Descargas como acceso.
+/// v2.0.18: volúmenes vía StorageManager (USB OTG incluido) con su
+/// nombre real; se re-consulta en cada llamada y las pantallas
+/// escuchan Native.volumeEvents para refrescar al conectar/desconectar.
 Future<List<(String,String)>> storageRoots() async {
   final out=<(String,String)>[(primaryRoot,'Interno')];
   final seen={primaryRoot};
   try {
-    for(final v in await Native.volumes()){
-      if(v.isEmpty || !seen.add(v)) continue;
-      out.add((v, 'SD/USB ${v.split('/').last}'));
+    for(final v in await Native.storageVolumes()){
+      if(v.path.isEmpty || v.primary || !v.mounted || !seen.add(v.path)) continue;
+      out.add((v.path, v.label));
     }
   } catch(_){}
   try {
     await for(final e in Directory('/storage').list(followLinks:false)){
       final name=e.path.split('/').last;
       if(e is Directory && name!='emulated' && name!='self' && seen.add(e.path)){
-        out.add((e.path, 'SD/USB $name'));
+        out.add((e.path, 'USB / SD'));
       }
     }
   } catch(_){}

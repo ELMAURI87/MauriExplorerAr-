@@ -1195,12 +1195,24 @@ class _FilePickerState extends State<_FilePickerScreen> {
   String? error;
   final Set<String> selected = {};
 
+  StreamSubscription<List<VolumeInfo>>? _volSub;
+
   @override
   void initState() {
     super.initState();
     path = widget.initial;
     storageRoots().then((r) { if (mounted) setState(() => roots = r); });
+    _volSub = Native.volumeEvents.listen((_) async {
+      final r = await storageRoots();
+      if (mounted) setState(() => roots = r);
+    }, onError: (_) {});
     _load();
+  }
+
+  @override
+  void dispose() {
+    _volSub?.cancel();
+    super.dispose();
   }
 
   Future<void> _load() async {

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -63,14 +64,29 @@ class HomeScreen extends StatefulWidget {
 class _HomeScreenState extends State<HomeScreen> {
   int _tab = 0; // 0 LOCAL · 1 BIBLIOTECA · 2 RED
   bool _granted = true;
-  List<String> _vols = [_root];
+  List<VolumeInfo> _volumes = const [];
+  StreamSubscription<List<VolumeInfo>>? _volSub;
   List<String> _shared = [];
   int _total = 0, _available = 0; // bytes reales vía StatFs (nativo)
+
+  List<VolumeInfo> get _externalVolumes =>
+      _volumes.where((v) => !v.primary && v.mounted).toList();
 
   @override
   void initState() {
     super.initState();
     _init();
+    // USB/SD en vivo (v2.0.18): conectar o quitar una memoria con la
+    // app abierta refresca Local sin reiniciar.
+    _volSub = Native.volumeEvents.listen((vols) {
+      if (mounted) setState(() => _volumes = vols);
+    }, onError: (_) {});
+  }
+
+  @override
+  void dispose() {
+    _volSub?.cancel();
+    super.dispose();
   }
 
   Future<void> _init() async {
@@ -78,11 +94,25 @@ class _HomeScreenState extends State<HomeScreen> {
     await Favorites.ensureLoaded();
     try {
       _granted = await Native.hasAllFiles();
-      _vols = await Native.volumes();
+      _volumes = await Native.storageVolumes();
       _shared = await Native.sharedFiles();
     } catch (_) {}
     await _loadStorage();
     if (mounted) setState(() {});
+  }
+
+  Future<void> _openVolume(VolumeInfo v) async {
+    if (await volumeReadable(v.path)) {
+      _open(_Category(v.label, 'Unidad externa', Icons.usb, kTeal, v.path));
+      return;
+    }
+    // Sin acceso directo: concesión SAF del sistema (queda guardada).
+    final launched = await Native.requestVolumeAccess(v.path);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(launched
+            ? 'Concede el acceso a «${v.label}» en el selector del sistema y vuelve a tocar la tarjeta.'
+            : 'No se pudo abrir el selector de acceso para «${v.label}».')));
   }
 
   Future<void> _loadStorage() async {
@@ -462,7 +492,7 @@ class _HomeScreenState extends State<HomeScreen> {
   // los últimos archivos reales vía MediaStore (kind 'recent'), igual
   // que en BIBLIOTECA. El resto de categorías vive solo en BIBLIOTECA.
   Widget _localTab(bool isTv) {
-    final hasExternal = _vols.length > 1;
+    final externals = _externalVolumes;
     final big = <_Category>[
       const _Category('Almacenamiento', 'Memoria interna', Icons.storage, kCyan, _root),
       const _Category(
@@ -470,12 +500,20 @@ class _HomeScreenState extends State<HomeScreen> {
       const _Category.lib(
           'Recientes', 'Últimos archivos', Icons.history, kViolet, 'recent'),
       const _Category('Favoritos', 'Marcados con estrella', Icons.star, kGold, _root),
-      _Category(
-          'SD / USB',
-          hasExternal ? 'Unidad externa' : 'Sin unidad externa',
-          Icons.sd_card,
-          kTeal,
-          hasExternal ? _vols[1] : _root),
+      // Una tarjeta por unidad extraíble detectada (USB OTG y SD), con
+      // su nombre y espacio libre; aparecen en vivo al conectarlas.
+      for (final v in externals)
+        _Category(
+            v.label,
+            v.totalBytes > 0
+                ? '${fmtSize(v.availableBytes)} libres de ${fmtSize(v.totalBytes)}'
+                : 'Unidad externa',
+            Icons.usb,
+            kTeal,
+            v.path),
+      if (externals.isEmpty)
+        const _Category(
+            'SD / USB', 'Sin unidad externa', Icons.sd_card, kTeal, _root),
       // Papelera se abre con _openTrash (crea la carpeta si no existe).
       const _Category('Papelera', 'Archivos eliminados', Icons.delete, kRed, _trashPath),
     ];
@@ -492,10 +530,19 @@ class _HomeScreenState extends State<HomeScreen> {
                     title: 'Favoritos', path: _root, fixedPaths: [])));
             return;
           }
-          if (cat.title == 'SD / USB' && !hasExternal) {
-            ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-                content: Text('No se detectó ninguna SD ni USB conectado. '
-                    'Conéctalo y pulsa actualizar.')));
+          final vol = externals.where((v) => v.path == cat.path).firstOrNull;
+          if (vol != null) { _openVolume(vol); return; }
+          if (cat.title == 'SD / USB') {
+            // Sin unidad: refrescar por si acaba de conectarse.
+            Native.storageVolumes().then((vols) {
+              if (!mounted) return;
+              setState(() => _volumes = vols);
+              if (_externalVolumes.isEmpty) {
+                ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+                    content: Text('No se detectó ninguna SD ni USB conectado. '
+                        'Conéctalo y aparecerá aquí al momento.')));
+              }
+            });
             return;
           }
           _open(cat);
