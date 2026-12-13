@@ -162,7 +162,7 @@ object NativeBridge {
   }
 
   fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-    if (requestCode == 4814 && resultCode == RESULT_OK) {
+    if (requestCode == 4814 && resultCode == Activity.RESULT_OK) {
       val uri = data?.data
       if (uri != null) {
         try {
@@ -191,7 +191,7 @@ object NativeBridge {
         "hasAllFiles" -> result.success(if (Build.VERSION.SDK_INT>=30) Environment.isExternalStorageManager() else true)
         "requestAllFiles" -> { if (Build.VERSION.SDK_INT>=30) {
             try { startActivityCompat(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
-              Uri.parse("package:$appContext.packageName"))) }
+              Uri.parse("package:${appContext.packageName}"))) }
             catch(e: Exception) { startActivityCompat(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)) } }
           result.success(null) }
         "storageInfo" -> { // Espacio real del volumen vía StatFs (anillo % de la home)
@@ -229,7 +229,7 @@ object NativeBridge {
           result.success(launched)
         }
         "installApk" -> { val f = File(call.argument<String>("path")!!)
-          val uri = FileProvider.getUriForFile(appContext, "$appContext.packageName.fileprovider", f)
+          val uri = FileProvider.getUriForFile(appContext, "${appContext.packageName}.fileprovider", f)
           startActivityCompat(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive")
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK))
           result.success(null) }
@@ -240,14 +240,14 @@ object NativeBridge {
             result.success(true)
           } catch (e: Exception) { result.success(false) } }
         "openWith" -> { val f = File(call.argument<String>("path")!!)
-          val uri = FileProvider.getUriForFile(appContext, "$appContext.packageName.fileprovider", f)
+          val uri = FileProvider.getUriForFile(appContext, "${appContext.packageName}.fileprovider", f)
           try { startActivityCompat(Intent(Intent.ACTION_VIEW).setDataAndType(uri, call.argument<String>("mime") ?: "*/*")
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK))
             result.success(true) } catch(e: Exception) { result.success(false) } }
         "apkInfo" -> { val p = call.argument<String>("path")!!
           val info = appContext.packageManager.getPackageArchiveInfo(p, android.content.pm.PackageManager.GET_PERMISSIONS)
           result.success(mapOf("label" to (info?.applicationInfo?.loadLabel(appContext.packageManager)?.toString() ?: File(p).name),
-            "package" to (info?.appContext.packageName ?: "-"), "versionName" to (info?.versionName ?: "-"),
+            "package" to (info?.packageName ?: "-"), "versionName" to (info?.versionName ?: "-"),
             "versionCode" to (info?.longVersionCode ?: 0).toString(),
             "permissions" to (info?.requestedPermissions?.toList() ?: emptyList<String>()))) }
 
@@ -302,7 +302,7 @@ object NativeBridge {
             try {
               startActivityCompat(Intent(
                 Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
-                Uri.parse("package:$appContext.packageName")))
+                Uri.parse("package:${appContext.packageName}")))
             } catch (e: Exception) {
               try { startActivityCompat(Intent(
                 Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
