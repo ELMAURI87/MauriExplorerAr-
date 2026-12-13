@@ -477,3 +477,36 @@ versión encima de la anterior sin desinstalar y sin perder datos.
   buena recordada en Store pasaRoute primero) y el WebSocket rota
   si no abre. Pantallas muestran «Ruta: …»; el QR/enlace usa la
   ruta que respondió. Misma firma estable de siempre.
+
+## v2.0.22 (2026-12-13) — explorar por internet desde el navegador
+- Petición de Mauricio: explorar sus carpetas compartidas desde fuera
+  de su WiFi abriendo un enlace en el navegador, sin instalar nada.
+- Anfitrión multi-invitado (InternetExploreScreen): señalización
+  WS ?cid=&role=host|guest; por cada invitado (hasta 4) su propio
+  RTCPeerConnection con canales 'explorar' y 'media' ordenados y
+  oferta con 'to'=cid. Estado por invitado: pinOk, intentos PIN
+  (bloqueo tras 5 fallos con explore-error y cierre de su sesión),
+  transferencia y putDir propios. Invitados web y de app a la vez;
+  contador de conectados en pantalla y en la notificación
+  (LocalNode.internetGuests). Compatibilidad: invitado viejo v2.0.21
+  (sin role ni 'to', espera la oferta) atendido igual — sus mensajes
+  llegan por 'media' y el anfitrión los acepta; invitado nuevo contra
+  anfitrión viejo (oferta sin 'from') responde sin 'to'.
+- Mensajes nuevos: hello/hello-ok (write, pinRequired) y streaming
+  por rangos explore-range → range-meta (size/mime/offset/length) +
+  marcos binarios por 'media' (4B id BE + 8B offset BE + ≤64 KB) +
+  range-done; contrapresión range-ack (pausa >4 MB sin confirmar);
+  rangos solo con pinOk y confinados con _confinedReal; un rango
+  nuevo con el mismo id cancela el anterior. Descarga/subida
+  existentes sin cambios, por invitado.
+- UI anfitrión: enlace web completo con la ruta que respondió
+  (https://<ruta>/explorar.html#c=CODIGO) con QR propio, Copiar/
+  Compartir del enlace («abre este enlace en cualquier navegador,
+  estés en la red que estés»), QR de solo código aparte y contador
+  de invitados. Galería local, servidor siempre activo v2.0.19,
+  rotación de rutas v2.0.21, PIN/carpetas/escritura y créditos
+  intactos.
+- Verificación: flutter analyze y flutter test en el workflow
+  (test/explore_range_test.dart simula el protocolo de rangos
+  contra las funciones reales). Versión 2.0.22+2025. Misma firma
+  estable de siempre.
