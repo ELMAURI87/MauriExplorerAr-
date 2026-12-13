@@ -23,6 +23,7 @@ import 'package:qr_flutter/qr_flutter.dart';
 import 'package:share_plus/share_plus.dart';
 
 import '../data/keep_alive.dart';
+import '../data/poll_signaling.dart';
 import '../data/services.dart';
 import '../domain/models.dart';
 import 'archives.dart';
@@ -41,44 +42,103 @@ const String kDefaultWorkerUrl =
 /// la web de PasaArchivos con proxy de la API al mismo Worker y
 /// resuelve a IPs distintas; la sala es la misma entre por
 /// donde entre.
+///
+/// v2.0.23 — ruta principal pasa.jerezflix.com por sondeo HTTPS
+/// (hosting ServerByt de Mauricio; ver poll_signaling.dart):
+/// fuera de los rangos de Cloudflare que bloquean las
+/// operadoras. Las rutas de Cloudflare quedan de reserva por
+/// WebSocket, como siempre.
+enum RouteKind { poll, ws }
+
+class PasaRoute {
+  final String label;
+  final String base;
+  final RouteKind kind;
+  const PasaRoute(this.label, this.base, this.kind);
+
+  /// «jerezflix (sondeo)» para la principal; las de Cloudflare
+  /// conservan su nombre de siempre.
+  String get displayLabel =>
+      kind == RouteKind.poll ? '$label (sondeo)' : label;
+}
+
 class PasaRoutes {
-  static const routes = <(String, String)>[
-    ('pasa-archivos', 'https://pasa-archivos.pages.dev'),
-    ('mauri-archivos', 'https://mauri-archivos.pages.dev'),
-    ('pasaarchivos-mauri', 'https://pasaarchivos-mauri.pages.dev'),
-    ('mauri-pasaarchivos', 'https://mauri-pasaarchivos.pages.dev'),
-    ('workers.dev', kDefaultWorkerUrl),
+  static const routes = <PasaRoute>[
+    PasaRoute('jerezflix', 'https://pasa.jerezflix.com', RouteKind.poll),
+    PasaRoute('pasa-archivos', 'https://pasa-archivos.pages.dev', RouteKind.ws),
+    PasaRoute('mauri-archivos', 'https://mauri-archivos.pages.dev', RouteKind.ws),
+    PasaRoute('pasaarchivos-mauri', 'https://pasaarchivos-mauri.pages.dev', RouteKind.ws),
+    PasaRoute('mauri-pasaarchivos', 'https://mauri-pasaarchivos.pages.dev', RouteKind.ws),
+    PasaRoute('workers.dev', kDefaultWorkerUrl, RouteKind.ws),
   ];
 
-  static String labelFor(String base) {
+  static PasaRoute? routeFor(String base) {
     for (final r in routes) {
-      if (r.$2 == base) return r.$1;
+      if (r.base == base) return r;
     }
+    return null;
+  }
+
+  static String labelFor(String base) {
+    final r = routeFor(base);
+    if (r != null) return r.label;
     final host = Uri.tryParse(base)?.host ?? base;
     return host.split('.').first;
   }
 
-  /// Orden de intento: servidor personalizado (si Mauricio
-  /// escribió uno distinto), última ruta buena recordada y las
-  /// rutas conocidas en orden. Sin repetidas.
-  static Future<List<String>> candidates(String preferred) async {
-    final out = <String>[];
+  static String displayLabelFor(String base) =>
+      routeFor(base)?.displayLabel ?? labelFor(base);
+
+  /// Una base suelta (recordada o personalizada) como ruta: el
+  /// tipo sale de la lista conocida; un servidor personalizado
+  /// desconocido se trata como WebSocket, como hasta ahora.
+  static PasaRoute asRoute(String base) =>
+      routeFor(base) ?? PasaRoute(labelFor(base), base, RouteKind.ws);
+
+  /// Interpreta lo que pega el invitado: un código suelto o un
+  /// enlace compartido («https://pasa.jerezflix.com/explorar.html#c=ABC123»,
+  /// «https://…/#ABC123»). Devuelve el código y, si el enlace
+  /// trae ruta, esa ruta para probarla primero.
+  static ({String code, PasaRoute? route}) parseSharedInput(String input) {
+    final text = input.trim();
+    final uri = Uri.tryParse(text);
+    if (uri != null &&
+        (uri.scheme == 'https' || uri.scheme == 'http') &&
+        uri.host.isNotEmpty) {
+      var frag = uri.fragment;
+      if (frag.startsWith('c=')) frag = frag.substring(2);
+      frag = frag.split('&').first.trim().toUpperCase();
+      final base = '${uri.scheme}://${uri.host}'
+          '${uri.hasPort ? ':${uri.port}' : ''}';
+      return (code: frag, route: asRoute(base));
+    }
+    return (code: text.toUpperCase(), route: null);
+  }
+
+  /// Orden de intento: ruta del enlace compartido (si la hay),
+  /// servidor personalizado (si Mauricio escribió uno distinto),
+  /// última ruta buena recordada y las rutas conocidas en orden
+  /// (jerezflix primero). Sin repetidas.
+  static Future<List<PasaRoute>> candidates(String preferred,
+      {PasaRoute? first}) async {
+    final out = <PasaRoute>[];
     void add(String? b) {
       if (b == null) return;
       var v = b.trim();
       while (v.endsWith('/')) {
         v = v.substring(0, v.length - 1);
       }
-      if (v.isNotEmpty && !out.contains(v)) out.add(v);
+      if (v.isNotEmpty && !out.any((r) => r.base == v)) out.add(asRoute(v));
     }
 
-    if (!routes.any((r) => r.$2 == preferred)) add(preferred);
+    if (first != null) add(first.base);
+    if (!routes.any((r) => r.base == preferred)) add(preferred);
     try {
       final s = await Store.load();
       add(s['pasaRoute'] as String?);
     } catch (_) {}
     for (final r in routes) {
-      add(r.$2);
+      add(r.base);
     }
     return out;
   }
@@ -129,14 +189,103 @@ class PasaRoutes {
   }
 
   /// Primera ruta viva según la sonda; null si ninguna responde.
-  static Future<String?> pickLive(String preferred,
-      {void Function(String skipped)? onSkip}) async {
-    for (final base in await candidates(preferred)) {
-      if (await probe(base)) return base;
-      onSkip?.call(base);
+  static Future<PasaRoute?> pickLive(String preferred,
+      {void Function(PasaRoute skipped)? onSkip}) async {
+    for (final route in await candidates(preferred)) {
+      if (await probe(route.base)) return route;
+      onSkip?.call(route);
     }
     return null;
   }
+}
+
+/// v2.0.23: abre la señalización de una ruta según su tipo:
+/// sondeo HTTPS en jerezflix, WebSocket en Cloudflare. Ambos
+/// entregan los mismos mensajes ya parseados.
+Future<SignalingTransport> _connectRoute(
+    PasaRoute route, String code, String cid, String role) async {
+  if (route.kind == RouteKind.poll) {
+    final poll =
+        PollSignaling(base: route.base, code: code, cid: cid, role: role);
+    await poll.connect();
+    return poll;
+  }
+  final wsBase = route.base
+      .replaceFirst('https://', 'wss://')
+      .replaceFirst('http://', 'ws://');
+  return WsSignaling.connect(
+      '$wsBase/api/rooms/$code/ws?cid=$cid&role=$role', cid);
+}
+
+/// v2.0.23: el invitado escanea rutas hasta encontrar al
+/// anfitrión: se une como guest y, si en 6 s no hay anfitrión en
+/// esa ruta, sale (leave) y prueba la siguiente. Los mensajes
+/// recibidos durante el escaneo se entregan en orden al
+/// confirmar la ruta, sin perder la oferta.
+Future<SignalingTransport?> _joinScanningAsGuest({
+  required List<PasaRoute> routes,
+  required String code,
+  required String cid,
+  required void Function(Map<String, dynamic>) onMessage,
+  required void Function(Object) onError,
+  void Function(PasaRoute trying)? onTrying,
+  void Function(PasaRoute skipped)? onSkip,
+}) async {
+  for (final route in routes) {
+    onTrying?.call(route);
+    if (!await PasaRoutes.probe(route.base)) {
+      onSkip?.call(route);
+      continue;
+    }
+    SignalingTransport transport;
+    try {
+      transport = await _connectRoute(route, code, cid, 'guest');
+    } catch (_) {
+      onSkip?.call(route);
+      continue;
+    }
+    final pending = <Map<String, dynamic>>[];
+    var live = false;
+    var hostSeen = false;
+    final decided = Completer<bool>();
+    final sub = transport.messages.listen(
+      (m) {
+        if (live) {
+          onMessage(m);
+          return;
+        }
+        pending.add(m);
+        if (signalShowsHost(m)) {
+          hostSeen = true;
+          if (!decided.isCompleted) decided.complete(true);
+        }
+      },
+      onError: (Object e) {
+        if (!decided.isCompleted) {
+          decided.complete(false);
+        } else {
+          onError(e);
+        }
+      },
+      onDone: () {
+        if (!decided.isCompleted) decided.complete(hostSeen);
+      },
+    );
+    final found = await decided.future
+        .timeout(const Duration(seconds: 6), onTimeout: () => hostSeen);
+    if (found) {
+      live = true;
+      for (final m in pending) {
+        onMessage(m);
+      }
+      pending.clear();
+      return transport;
+    }
+    await sub.cancel();
+    await transport.close();
+    onSkip?.call(route);
+  }
+  return null;
 }
 
 String _base(String p) =>
@@ -2252,7 +2401,13 @@ class _InternetPasaState extends State<InternetPasaScreen> {
   final codeCtrl = TextEditingController();
   final List<Transfer> transfers = [];
 
-  WebSocket? _ws;
+  // v2.0.23: señalización por sondeo (jerezflix) o WebSocket
+  // (Cloudflare), con la misma interfaz.
+  SignalingTransport? _sig;
+  String _myCid = '';
+  // v2.0.23: cid del otro dispositivo, para el relay dirigido
+  // (to/from) igual por sondeo que por WebSocket.
+  String? _peerCid;
   RTCPeerConnection? _pc;
   RTCDataChannel? _dc;
   Timer? _pingTimer;
@@ -2295,7 +2450,7 @@ class _InternetPasaState extends State<InternetPasaScreen> {
     _pingTimer?.cancel();
     _dc?.close();
     _pc?.close();
-    _ws?.close();
+    _sig?.close();
     codeCtrl.dispose();
     super.dispose();
   }
@@ -2356,24 +2511,16 @@ class _InternetPasaState extends State<InternetPasaScreen> {
     }
   }
 
-  /// v2.0.21: petición con rotación de rutas (timeouts cortos);
-  /// la ruta que responde queda en uso y recordada.
-  Future<Map<String, dynamic>> _httpJson(String method, String path) async {
+  /// v2.0.23: /api/ice desde la ruta de la sala (jerezflix lo
+  /// proxifica a Cloudflare); si esa ruta falla, se prueba el
+  /// resto sin cambiar la ruta de la sala.
+  Future<Map<String, dynamic>> _iceJson() async {
     Object? lastErr;
-    final cands = await PasaRoutes.candidates(workerUrl);
-    for (var i = 0; i < cands.length; i++) {
-      final base = cands[i];
+    final cands = await PasaRoutes.candidates(workerUrl,
+        first: PasaRoutes.asRoute(workerUrl));
+    for (final route in cands) {
       try {
-        if (i > 0) {
-          _setStatus('La ruta anterior no responde; probando '
-              '${PasaRoutes.labelFor(base)}…');
-        }
-        final res = await PasaRoutes.httpJson(base, method, path);
-        workerUrl = base;
-        routeLabel = PasaRoutes.labelFor(base);
-        await PasaRoutes.remember(base);
-        if (mounted) setState(() {});
-        return res;
+        return await PasaRoutes.httpJson(route.base, 'GET', '/api/ice');
       } catch (e) {
         lastErr = e;
       }
@@ -2381,12 +2528,59 @@ class _InternetPasaState extends State<InternetPasaScreen> {
     throw lastErr ?? Exception('sin respuesta del servidor');
   }
 
+  void _attachSignaling(SignalingTransport transport, PasaRoute route) {
+    _sig = transport;
+    workerUrl = route.base;
+    routeLabel = route.displayLabel;
+    unawaited(PasaRoutes.remember(route.base));
+    transport.messages.listen(_onSignal,
+        onError: (Object e) => _setStatus('Señalización: $e'),
+        onDone: () {
+          if (!connected) _setStatus('Señalización cerrada.');
+        });
+    _pingTimer?.cancel();
+    _pingTimer = Timer.periodic(const Duration(seconds: 25), (_) {
+      unawaited(_sig?.send({'type': 'ping'}) ?? Future<void>.value());
+    });
+    if (mounted) setState(() {});
+  }
+
   Future<void> _createRoom() async {
     setState(() => busy = true);
     try {
-      final res = await _httpJson('POST', '/api/rooms');
-      final newCode = (res['code'] as String).toUpperCase();
-      await _joinRoom(newCode);
+      await _closePeer();
+      _myCid = _randomId();
+      // v2.0.23: crear la sala y entrar como anfitrión por la
+      // primera ruta viva (jerezflix por sondeo; Cloudflare de
+      // reserva). Crear y entrar van en la misma ruta: la sala
+      // vive en el servidor de esa ruta.
+      Object? lastErr;
+      for (final route in await PasaRoutes.candidates(workerUrl)) {
+        if (!mounted) return;
+        if (!await PasaRoutes.probe(route.base)) {
+          _setStatus('Ruta ${route.displayLabel} sin respuesta; '
+              'probando la siguiente…');
+          continue;
+        }
+        try {
+          final res =
+              await PasaRoutes.httpJson(route.base, 'POST', '/api/rooms');
+          final newCode = (res['code'] as String).toUpperCase();
+          final transport =
+              await _connectRoute(route, newCode, _myCid, 'host');
+          setState(() {
+            code = newCode;
+            connected = false;
+          });
+          _attachSignaling(transport, route);
+          _setStatus('En la sala $newCode por la ruta $routeLabel. '
+              'Comparte el código o el QR y espera al otro dispositivo…');
+          return;
+        } catch (e) {
+          lastErr = e;
+        }
+      }
+      throw lastErr ?? Exception('ninguna ruta respondió');
     } catch (e) {
       _setStatus('No se pudo crear la sala: $e');
     } finally {
@@ -2394,10 +2588,13 @@ class _InternetPasaState extends State<InternetPasaScreen> {
     }
   }
 
-  Future<void> _joinRoom(String roomCode) async {
-    roomCode = roomCode.trim().toUpperCase();
+  Future<void> _joinRoom(String input) async {
+    // Acepta el código suelto o el enlace compartido (que trae
+    // su ruta: se prueba primero).
+    final parsed = PasaRoutes.parseSharedInput(input);
+    final roomCode = parsed.code;
     if (roomCode.length < 4) {
-      _setStatus('Escribe el código de la sala.');
+      _setStatus('Escribe el código de la sala o pega el enlace.');
       return;
     }
     setState(() {
@@ -2408,51 +2605,44 @@ class _InternetPasaState extends State<InternetPasaScreen> {
     _setStatus('Entrando en la sala $roomCode…');
     try {
       await _closePeer();
-      // v2.0.21: elegir la primera ruta viva y, si el WebSocket
-      // no abre, rotar por las demás rutas.
-      final tried = <String>{};
-      WebSocket? sock;
-      Object? lastErr;
-      final cands = await PasaRoutes.candidates(workerUrl);
-      for (final base in cands) {
-        if (!mounted) return;
-        tried.add(base);
-        if (!await PasaRoutes.probe(base)) {
-          _setStatus('Ruta ${PasaRoutes.labelFor(base)} sin respuesta; '
-              'probando la siguiente…');
-          continue;
-        }
-        try {
-          final wsBase = base
-              .replaceFirst('https://', 'wss://')
-              .replaceFirst('http://', 'ws://');
-          sock = await WebSocket.connect(
-                  '$wsBase/api/rooms/$roomCode/ws?cid=${_randomId()}')
-              .timeout(const Duration(seconds: 6));
-          workerUrl = base;
-          routeLabel = PasaRoutes.labelFor(base);
-          await PasaRoutes.remember(base);
-          break;
-        } catch (e) {
-          lastErr = e;
-        }
+      _myCid = _randomId();
+      // v2.0.23: escaneo de rutas como invitado: si en 6 s no
+      // hay anfitrión en una ruta, se sale y se prueba la
+      // siguiente (jerezflix primero, Cloudflare de reserva).
+      final routes =
+          await PasaRoutes.candidates(workerUrl, first: parsed.route);
+      PasaRoute? foundRoute;
+      final transport = await _joinScanningAsGuest(
+        routes: routes,
+        code: roomCode,
+        cid: _myCid,
+        onMessage: _onSignal,
+        onError: (Object e) => _setStatus('Señalización: $e'),
+        onTrying: (route) {
+          foundRoute = route;
+          _setStatus('Buscando la sala $roomCode por la ruta '
+              '${route.displayLabel}…');
+        },
+        onSkip: (route) => _setStatus('Ruta ${route.displayLabel} sin '
+            'anfitrión; probando la siguiente…'),
+      );
+      if (transport == null || foundRoute == null) {
+        throw Exception('no se encontró al anfitrión en ninguna ruta. '
+            'Comprueba el código y que el otro dispositivo siga en la sala.');
       }
-      if (sock == null) {
-        throw lastErr ?? Exception('ninguna ruta respondió');
-      }
-      _ws = sock;
-      _ws!.listen(_onSignal,
-          onError: (Object e) => _setStatus('Señalización: $e'),
-          onDone: () {
-            if (!connected) _setStatus('Señalización cerrada.');
-          });
+      // El escaneo ya entrega los mensajes; aquí solo se fija la
+      // ruta y el ping (sin suscribir dos veces).
+      _sig = transport;
+      workerUrl = foundRoute!.base;
+      routeLabel = foundRoute!.displayLabel;
+      await PasaRoutes.remember(foundRoute!.base);
       _pingTimer?.cancel();
       _pingTimer = Timer.periodic(const Duration(seconds: 25), (_) {
-        try {
-          _ws?.add(jsonEncode({'type': 'ping'}));
-        } catch (_) {}
+        unawaited(_sig?.send({'type': 'ping'}) ?? Future<void>.value());
       });
-      _setStatus('En la sala $roomCode. Esperando al otro dispositivo…');
+      if (mounted) setState(() {});
+      _setStatus('En la sala $roomCode por la ruta $routeLabel. '
+          'Conectando con el otro dispositivo…');
     } catch (e) {
       _setStatus('No se pudo entrar en la sala: $e');
     } finally {
@@ -2469,20 +2659,19 @@ class _InternetPasaState extends State<InternetPasaScreen> {
       await _pc?.close();
     } catch (_) {}
     try {
-      await _ws?.close();
+      await _sig?.close();
     } catch (_) {}
     _dc = null;
     _pc = null;
-    _ws = null;
+    _sig = null;
+    _peerCid = null;
     _remoteSet = false;
     _pendingIce.clear();
     connected = false;
   }
 
   void _sendSignal(Map<String, dynamic> msg) {
-    try {
-      _ws?.add(jsonEncode(msg));
-    } catch (_) {}
+    unawaited(_sig?.send(msg) ?? Future<void>.value());
   }
 
   Future<RTCPeerConnection> _ensurePc() async {
@@ -2496,7 +2685,7 @@ class _InternetPasaState extends State<InternetPasaScreen> {
       }
     ];
     try {
-      final res = await _httpJson('GET', '/api/ice');
+      final res = await _iceJson();
       if (res['iceServers'] is List) {
         iceServers = res['iceServers'] as List;
       }
@@ -2511,6 +2700,7 @@ class _InternetPasaState extends State<InternetPasaScreen> {
       if (candidate.candidate == null || candidate.candidate!.isEmpty) return;
       _sendSignal({
         'type': 'ice',
+        if (_peerCid != null) 'to': _peerCid,
         'candidate': {
           'candidate': candidate.candidate,
           'sdpMid': candidate.sdpMid,
@@ -2546,22 +2736,26 @@ class _InternetPasaState extends State<InternetPasaScreen> {
     channel.onMessage = _onDataMessage;
   }
 
-  Future<void> _onSignal(dynamic data) async {
-    Map<String, dynamic> msg;
-    try {
-      msg = jsonDecode(data as String) as Map<String, dynamic>;
-    } catch (_) {
-      return;
-    }
+  // v2.0.23: los mensajes llegan ya parseados, igual por
+  // sondeo (jerezflix) que por WebSocket (Cloudflare).
+  Future<void> _onSignal(Map<String, dynamic> msg) async {
     switch (msg['type']) {
       case 'joined':
-        _setStatus((msg['peers'] as num? ?? 1) >= 2
+        _myCid = '${msg['cid'] ?? _myCid}';
+        final peers = msg['peers'];
+        final count = (msg['peersCount'] as num?)?.toInt() ??
+            (peers is List ? peers.length : (peers as num?)?.toInt() ?? 1);
+        _setStatus(count >= 2
             ? 'El otro dispositivo ya está en la sala, conectando…'
             : 'En la sala ${code ?? ''}. Esperando al otro dispositivo…');
         break;
       case 'pong':
         break;
       case 'peer-joined':
+        final joinedCid = '${msg['cid'] ?? ''}';
+        if (joinedCid.isNotEmpty && joinedCid != _myCid) {
+          _peerCid ??= joinedCid;
+        }
         if (connected) return;
         _setStatus('El otro dispositivo ha entrado, conectando…');
         final pc = await _ensurePc();
@@ -2572,10 +2766,13 @@ class _InternetPasaState extends State<InternetPasaScreen> {
         await pc.setLocalDescription(offer);
         _sendSignal({
           'type': 'offer',
+          if (_peerCid != null) 'to': _peerCid,
           'sdp': {'type': offer.type, 'sdp': offer.sdp},
         });
         break;
       case 'offer':
+        final from = msg['from'];
+        if (from is String && from.isNotEmpty) _peerCid = from;
         final pc = await _ensurePc();
         final sdp = msg['sdp'] as Map<String, dynamic>;
         await pc.setRemoteDescription(RTCSessionDescription(
@@ -2586,6 +2783,7 @@ class _InternetPasaState extends State<InternetPasaScreen> {
         await pc.setLocalDescription(answer);
         _sendSignal({
           'type': 'answer',
+          if (_peerCid != null) 'to': _peerCid,
           'sdp': {'type': answer.type, 'sdp': answer.sdp},
         });
         break;
@@ -2615,6 +2813,11 @@ class _InternetPasaState extends State<InternetPasaScreen> {
         break;
       case 'peer-left':
         if (!connected) _setStatus('El otro dispositivo ha salido de la sala.');
+        break;
+      case 'peer-closing':
+        if (!connected) {
+          _setStatus('El otro dispositivo ha cerrado la sala.');
+        }
         break;
       case 'room-expired':
         _setStatus('La sala ha caducado. Crea una nueva.');
@@ -2964,7 +3167,7 @@ class _InternetPasaState extends State<InternetPasaScreen> {
               controller: codeCtrl,
               textCapitalization: TextCapitalization.characters,
               decoration: const InputDecoration(
-                labelText: 'Código de sala',
+                labelText: 'Código o enlace de sala',
                 border: OutlineInputBorder(),
               ),
               onSubmitted: (v) => _joinRoom(v),
@@ -5118,7 +5321,9 @@ class _InternetExploreState extends State<InternetExploreScreen> {
   bool pinOk = false;
   final codeCtrl = TextEditingController();
   final pinCtrl = TextEditingController();
-  WebSocket? _ws;
+  // v2.0.23: señalización por sondeo (jerezflix) o WebSocket
+  // (Cloudflare), con la misma interfaz.
+  SignalingTransport? _sig;
   Timer? _ping;
   // v2.0.22: señalización multi-invitado (cid propio y del anfitrión).
   String _myCid = '';
@@ -5215,7 +5420,7 @@ class _InternetExploreState extends State<InternetExploreScreen> {
     _dcMedia?.close();
     _dc?.close();
     _pc?.close();
-    _ws?.close();
+    _sig?.close();
     codeCtrl.dispose();
     pinCtrl.dispose();
     super.dispose();
@@ -5223,24 +5428,16 @@ class _InternetExploreState extends State<InternetExploreScreen> {
 
   void _st(String s) { if (mounted) setState(() => status = s); }
 
-  /// v2.0.21: petición con rotación de rutas (timeouts cortos);
-  /// la ruta que responde queda en uso y recordada.
-  Future<Map<String, dynamic>> _httpJson(String method, String path) async {
+  /// v2.0.23: /api/ice desde la ruta de la sala (jerezflix lo
+  /// proxifica a Cloudflare); si esa ruta falla, se prueba el
+  /// resto sin cambiar la ruta de la sala ni el enlace web.
+  Future<Map<String, dynamic>> _iceJson() async {
     Object? lastErr;
-    final cands = await PasaRoutes.candidates(workerUrl);
-    for (var i = 0; i < cands.length; i++) {
-      final base = cands[i];
+    final cands = await PasaRoutes.candidates(workerUrl,
+        first: PasaRoutes.asRoute(workerUrl));
+    for (final route in cands) {
       try {
-        if (i > 0) {
-          _st('La ruta anterior no responde; probando '
-              '${PasaRoutes.labelFor(base)}…');
-        }
-        final res = await PasaRoutes.httpJson(base, method, path);
-        workerUrl = base;
-        routeLabel = PasaRoutes.labelFor(base);
-        await PasaRoutes.remember(base);
-        if (mounted) setState(() {});
-        return res;
+        return await PasaRoutes.httpJson(route.base, 'GET', '/api/ice');
       } catch (e) {
         lastErr = e;
       }
@@ -5248,20 +5445,39 @@ class _InternetExploreState extends State<InternetExploreScreen> {
     throw lastErr ?? Exception('sin respuesta del servidor');
   }
 
-  Future<void> _createRoom() async {
-    try {
-      final res = await _httpJson('POST', '/api/rooms');
-      await _join((res['code'] as String).toUpperCase());
-    } catch (e) {
-      _st('No se pudo crear la sala: $e');
+  void _attachSignaling(SignalingTransport transport, PasaRoute route,
+      {bool alreadyListening = false}) {
+    _sig = transport;
+    workerUrl = route.base;
+    routeLabel = route.displayLabel;
+    unawaited(PasaRoutes.remember(route.base));
+    if (!alreadyListening) {
+      transport.messages.listen(_onSignal,
+          onError: (Object e) => _st('Señalización: $e'));
     }
+    _ping?.cancel();
+    _ping = Timer.periodic(const Duration(seconds: 25), (_) {
+      unawaited(_sig?.send({'type': 'ping'}) ?? Future<void>.value());
+    });
+    if (mounted) setState(() {});
   }
 
-  Future<void> _join(String room) async {
-    room = room.trim().toUpperCase();
-    if (room.length < 4) { _st('Escribe el código.'); return; }
+  Future<void> _createRoom() async {
+    await _join('');
+  }
+
+  Future<void> _join(String input) async {
+    // El invitado puede pegar el código o el enlace compartido
+    // (que trae su ruta: se prueba primero). El anfitrión crea
+    // la sala y entra como host por la primera ruta viva.
+    final parsed = PasaRoutes.parseSharedInput(input);
+    final room = widget.host ? '' : parsed.code;
+    if (!widget.host && room.length < 4) {
+      _st('Escribe el código o pega el enlace.');
+      return;
+    }
     // Cerrar la conexión anterior antes de reconectar (p. ej. tras un
-    // PIN incorrecto): antes quedaban dos WebSockets y un PC viejo.
+    // PIN incorrecto): antes quedaban dos señalizaciones y un PC viejo.
     _ping?.cancel();
     for (final g in _guests.values.toList()) {
       await g.close();
@@ -5270,11 +5486,11 @@ class _InternetExploreState extends State<InternetExploreScreen> {
     try { await _dcMedia?.close(); } catch (_) {}
     try { await _dc?.close(); } catch (_) {}
     try { await _pc?.close(); } catch (_) {}
-    try { await _ws?.close(); } catch (_) {}
+    try { await _sig?.close(); } catch (_) {}
     _dcMedia = null;
     _dc = null;
     _pc = null;
-    _ws = null;
+    _sig = null;
     _remoteSet = false;
     _pendingIce.clear();
     _hostCid = null;
@@ -5283,60 +5499,83 @@ class _InternetExploreState extends State<InternetExploreScreen> {
     _myCid = _randomId();
     connected = false;
     pinOk = false;
-    setState(() => code = room);
-    if (widget.host) {
-      // v2.0.19: el código también se ve en la notificación del
-      // servidor persistente.
-      LocalNode.instance.internetCode = room;
-      _syncGuestCount();
-    }
+    if (!widget.host) setState(() => code = room);
     _st(widget.host
-        ? 'Sala $room creada. Comparte el enlace web o el código; esperando invitados…'
+        ? 'Creando la sala…'
         : 'Entrando en la sala $room…');
     try {
-      // v2.0.21: primera ruta viva; si el WebSocket no abre,
-      // rotar por las demás rutas.
-      WebSocket? sock;
-      Object? lastErr;
-      for (final base in await PasaRoutes.candidates(workerUrl)) {
-        if (!mounted) return;
-        if (!await PasaRoutes.probe(base)) {
-          _st('Ruta ${PasaRoutes.labelFor(base)} sin respuesta; '
-              'probando la siguiente…');
-          continue;
+      if (widget.host) {
+        // v2.0.23: crear la sala y entrar como host en la misma
+        // ruta (la sala vive en el servidor de esa ruta):
+        // jerezflix por sondeo primero, Cloudflare de reserva.
+        Object? lastErr;
+        var joined = false;
+        for (final route in await PasaRoutes.candidates(workerUrl)) {
+          if (!mounted) return;
+          if (!await PasaRoutes.probe(route.base)) {
+            _st('Ruta ${route.displayLabel} sin respuesta; '
+                'probando la siguiente…');
+            continue;
+          }
+          try {
+            final res =
+                await PasaRoutes.httpJson(route.base, 'POST', '/api/rooms');
+            final newCode = (res['code'] as String).toUpperCase();
+            final transport =
+                await _connectRoute(route, newCode, _myCid, 'host');
+            setState(() => code = newCode);
+            // v2.0.19: el código también se ve en la notificación
+            // del servidor persistente.
+            LocalNode.instance.internetCode = newCode;
+            _syncGuestCount();
+            _attachSignaling(transport, route);
+            _st('Sala $newCode creada por la ruta $routeLabel. Comparte '
+                'el enlace web o el código; esperando invitados…');
+            joined = true;
+            break;
+          } catch (e) {
+            lastErr = e;
+          }
         }
-        try {
-          final wsBase = base.replaceFirst('https://', 'wss://').replaceFirst('http://', 'ws://');
-          // v2.0.22: cid propio y rol (host/guest) para atender a
-          // varios invitados a la vez.
-          sock = await WebSocket.connect(
-                  '$wsBase/api/rooms/$room/ws?cid=$_myCid&role=${widget.host ? 'host' : 'guest'}')
-              .timeout(const Duration(seconds: 6));
-          workerUrl = base;
-          routeLabel = PasaRoutes.labelFor(base);
-          await PasaRoutes.remember(base);
-          if (mounted) setState(() {});
-          break;
-        } catch (e) {
-          lastErr = e;
+        if (!joined) {
+          throw lastErr ?? Exception('ninguna ruta respondió');
         }
+      } else {
+        // v2.0.23: escaneo de rutas como invitado: si en 6 s no
+        // hay anfitrión en una ruta, se sale y se prueba la
+        // siguiente.
+        final routes =
+            await PasaRoutes.candidates(workerUrl, first: parsed.route);
+        PasaRoute? foundRoute;
+        final transport = await _joinScanningAsGuest(
+          routes: routes,
+          code: room,
+          cid: _myCid,
+          onMessage: _onSignal,
+          onError: (Object e) => _st('Señalización: $e'),
+          onTrying: (route) {
+            foundRoute = route;
+            _st('Buscando al anfitrión de la sala $room por la ruta '
+                '${route.displayLabel}…');
+          },
+          onSkip: (route) => _st('Ruta ${route.displayLabel} sin '
+              'anfitrión; probando la siguiente…'),
+        );
+        if (transport == null || foundRoute == null) {
+          throw Exception('no se encontró al anfitrión en ninguna ruta. '
+              'Comprueba el código y que el otro dispositivo siga compartiendo.');
+        }
+        _attachSignaling(transport, foundRoute!, alreadyListening: true);
+        _st('En la sala $room por la ruta $routeLabel. '
+            'Conectando con el anfitrión…');
       }
-      if (sock == null) throw lastErr ?? Exception('ninguna ruta respondió');
-      _ws = sock;
-      _st(widget.host
-          ? 'Sala $room creada por la ruta $routeLabel. Comparte el enlace web o el código; esperando invitados…'
-          : 'Entrando en la sala $room por la ruta $routeLabel…');
-      _ws!.listen(_onSignal, onError: (Object e) => _st('Señalización: $e'));
-      _ping = Timer.periodic(const Duration(seconds: 25), (_) {
-        try { _ws?.add(jsonEncode({'type': 'ping'})); } catch (_) {}
-      });
     } catch (e) {
       _st('No se pudo entrar: $e');
     }
   }
 
   void _signal(Map<String, dynamic> m) {
-    try { _ws?.add(jsonEncode(m)); } catch (_) {}
+    unawaited(_sig?.send(m) ?? Future<void>.value());
   }
 
   /// Servidores ICE (STUN + TURN de tu Cloudflare), pedidos una vez
@@ -5347,7 +5586,7 @@ class _InternetExploreState extends State<InternetExploreScreen> {
         {'urls': ['stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302']}
       ];
       try {
-        final res = await _httpJson('GET', '/api/ice');
+        final res = await _iceJson();
         if (res['iceServers'] is List) ice = res['iceServers'] as List;
       } catch (_) {}
       return ice;
@@ -5821,9 +6060,10 @@ class _InternetExploreState extends State<InternetExploreScreen> {
     ch.onMessage = _onGuestMsg;
   }
 
-  Future<void> _onSignal(dynamic data) async {
-    Map<String, dynamic> msg;
-    try { msg = jsonDecode(data as String) as Map<String, dynamic>; } catch (_) { return; }
+  // v2.0.23: los mensajes llegan ya parseados, igual por
+  // sondeo (jerezflix) que por WebSocket (Cloudflare). El relay
+  // dirigido to/from funciona igual en ambos transportes.
+  Future<void> _onSignal(Map<String, dynamic> msg) async {
     switch (msg['type']) {
       case 'joined':
         _myCid = '${msg['cid'] ?? _myCid}';
@@ -5861,6 +6101,24 @@ class _InternetExploreState extends State<InternetExploreScreen> {
           if (mounted) setState(() => connected = false);
           _st('El anfitrión ha salido.');
         }
+        break;
+      case 'peer-closing':
+        // Cierre total del otro lado: como peer-left.
+        final cid = '${msg['cid'] ?? msg['from'] ?? ''}';
+        if (widget.host) {
+          unawaited(_hostRemoveGuest(cid));
+        } else if (_hostCid == null || cid == _hostCid) {
+          if (mounted) setState(() => connected = false);
+          _st('El anfitrión ha cerrado la sala.');
+        }
+        break;
+      case 'room-expired':
+        if (mounted) setState(() => connected = false);
+        _st(widget.host
+            ? 'La sala ha caducado. Vuelve a entrar para crear otra.'
+            : 'La sala ha caducado. Pide un enlace o código nuevo.');
+        break;
+      case 'pong':
         break;
       case 'offer':
         if (widget.host) return;
@@ -6232,7 +6490,7 @@ class _InternetExploreState extends State<InternetExploreScreen> {
                   '${node.explorePin.isEmpty ? '' : ' · con PIN'}'),
         ] else ...[
           TextField(controller: codeCtrl, textCapitalization: TextCapitalization.characters,
-              decoration: const InputDecoration(labelText: 'Código de la sala', border: OutlineInputBorder())),
+              decoration: const InputDecoration(labelText: 'Código o enlace de la sala', border: OutlineInputBorder())),
           const SizedBox(height: 10),
           TextField(controller: pinCtrl, keyboardType: TextInputType.number,
               decoration: const InputDecoration(labelText: 'PIN (si el anfitrión puso uno)', border: OutlineInputBorder())),

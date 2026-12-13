@@ -510,3 +510,48 @@ versión encima de la anterior sin desinstalar y sin perder datos.
   (test/explore_range_test.dart simula el protocolo de rangos
   contra las funciones reales). Versión 2.0.22+2025. Misma firma
   estable de siempre.
+
+## v2.0.23 (2026-12-13) — ruta principal pasa.jerezflix.com por sondeo
+- Petición de Mauricio: su hosting ServerByt como ruta principal
+  de señalización por HTTPS con sondeo (polling), Cloudflare de
+  reserva (las operadoras bloquean rangos de Cloudflare en
+  ventana de partido; jerezflix está fuera de esos rangos).
+- PATRÓN PARA FUTURAS APPS: señalización principal en
+  https://pasa.jerezflix.com por sondeo HTTPS (long-poll 15 s,
+  sin WebSocket ni puertos: hosting compartido PHP), Cloudflare
+  de reserva por WebSocket. Protocolo: GET /api/health,
+  POST /api/rooms, GET /api/ice (proxificado a Cloudflare),
+  POST /api/rooms/{code}/join {cid,role} -> joined con token y
+  seq (409 host duplicado/sala llena, 410 caducada; capacidad
+  1 host + 4 guests), POST .../send {cid,token,msg} (ping ->
+  pong; servidor añade from=cid; con msg.to y type!=peer-closing
+  solo a ese cid), GET .../poll?cid&token&since=N (mensajes con
+  _seq, next, peers; caducada -> expired + room-expired; 401 ->
+  reunirse con el mismo cid), POST .../leave. Los mensajes
+  entrantes son los mismos JSON que por WebSocket.
+- Cliente: lib/data/poll_signaling.dart (SignalingTransport,
+  PollSignaling con HttpClient, reintentos x3 en send, reunión
+  tras 401 conservando el punto de lectura, room-expired igual
+  que por WS; WsSignaling envuelve el WebSocket de siempre sin
+  cambiar su comportamiento). PasaRoutes gana kind (poll/ws):
+  1) jerezflix (poll), 2) las 5 de Cloudflare (ws); sonda
+  /api/health común. Anfitrión (PasaArchivos internet y servidor
+  explorable): crea la sala y entra como host en la misma ruta
+  (la sala vive en el servidor de esa ruta); el enlace/QR usa la
+  ruta que respondió (con jerezflix:
+  https://pasa.jerezflix.com/explorar.html#c=CODIGO) y «Ruta:
+  jerezflix (sondeo)» visible. Invitado de app: escaneo de
+  rutas como guest (6 s sin anfitrión -> leave y siguiente);
+  si pega el enlace compartido, esa ruta se prueba primero
+  (parseSharedInput). /api/ice desde la ruta de la sala.
+  Relay dirigido to/from también en PasaArchivos internet.
+  Galería, servidor siempre activo, PIN, rangos y multi-invitado
+  intactos.
+- Pruebas: test/poll_signaling_test.dart (mock en memoria en el
+  propio test: join host+2 guests, offer/answer dirigidos,
+  peer-closing broadcast, peer-left, 409/410, reunión tras 401,
+  room-expired, signalShowsHost, parseSharedInput) y
+  test/mock_poll_server.js (mismo mock en Node para local).
+  PollSignaling verificado además en local contra el mock Node
+  con Dart 3.5.4 (todas las comprobaciones en verde).
+- Versión 2.0.23+2025. Misma firma estable de siempre.
