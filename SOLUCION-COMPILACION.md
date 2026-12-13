@@ -367,3 +367,32 @@ versión encima de la anterior sin desinstalar y sin perder datos.
   Papelera (trashEntity + Favorites.remap) o definitivo
   (deleteEntity + Favorites.removeAll), con confirmación (resumen
   de espacio, aviso si un grupo pierde todas sus copias) y progreso.
+
+## v2.0.18 (2026-12-13) — menú ⋮ vacío y USB OTG no detectada
+- Fallo 1 (captura de Mauricio): al pulsar los tres puntitos de un
+  elemento en Descargas, la hoja del menú salía vacía (azul, sin
+  opciones), el mismo patrón de hoja vacía de v2.0.10–v2.0.12. La
+  hoja eléctrica (ElectricMenuSheet) no pinta su contenido en su
+  teléfono pese a la corrección de altura de v2.0.11; los diálogos
+  (Compartir v2.0.12, Eliminar, Renombrar) siempre han funcionado.
+  Corrección: el menú ⋮ pasa a diálogo (showItemMenuDialog en
+  theme.dart, opciones como datos MenuOption, altura explícita,
+  lista desplazable, foco inicial no destructivo para D-pad). Si la
+  construcción de opciones fallara, el error se muestra dentro del
+  propio menú y quedan Abrir/Propiedades; nunca una hoja vacía.
+  Mismas opciones por tipo de v2.0.17 en explorador (Biblioteca,
+  Recientes, Favoritos, Papelera incluidos) y búsqueda.
+- Fallo 2: USB por puerto C (OTG) no detectada. Causa: los volúmenes
+  solo se escaneaban de /storage al arrancar y Local solo miraba
+  _vols[1]; conectar la memoria con la app abierta no refrescaba
+  nada. Corrección: enumeración con StorageManager.storageVolumes
+  (USB OTG incluido, nombre/estado/espacio) en MainActivity.kt,
+  eventos en vivo por EventChannel mauriexplorer/volumes
+  (StorageVolumeCallback + receptores de medios), Native.storageVolumes
+  y Native.volumeEvents en services.dart; Local muestra una tarjeta
+  por unidad extraíble con nombre y espacio libre, y explorador,
+  selector Mover/Copiar y selector de Red refrescan sus raíces al
+  conectar/desconectar sin reiniciar. Si una unidad no se puede leer
+  directamente, la tarjeta pide la concesión SAF del sistema
+  (createOpenDocumentTreeIntent, permiso persistente).
+- Misma firma estable de siempre.
