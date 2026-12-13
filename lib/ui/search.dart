@@ -448,49 +448,141 @@ class _SearchState extends State<SearchScreen> {
   List<String> _targets(_Idx e) =>
       selected.contains(e.path) ? selected.toList() : [e.path];
 
-  /// Menú completo, igual que en Descargas/explorador.
+  /// Menú ⋮ de cada resultado: las opciones que corresponden según el
+  /// tipo de elemento, igual que en el explorador (antes era genérico:
+  /// «Abrir con…» en carpetas, comprimidos sin extraer, APK sin
+  /// Instalar y sin aviso si «Abrir con…» fallaba).
   Future<void> _menu(_Idx e) async {
+    _menuFirst = true;
     final targets = _targets(e);
     final multi = targets.length > 1;
+    final inSel = selected.contains(e.path);
+    final fav = Favorites.contains(e.path);
+    final isArchive = !e.isDir && archiveExts.contains(e.ext);
+    final canExtract = isArchive && isBrowsableArchive(e.path);
+    final isApk = !e.isDir && e.ext == 'apk';
+    final openLabel = e.isDir
+        ? 'Abrir carpeta'
+        : isArchive
+            ? 'Explorar comprimido'
+            : isApk
+                ? 'Información y permisos'
+                : imageExts.contains(e.ext)
+                    ? 'Abrir imagen'
+                    : videoExts.contains(e.ext)
+                        ? 'Reproducir vídeo'
+                        : audioExts.contains(e.ext)
+                            ? 'Reproducir audio'
+                            : e.ext == 'pdf'
+                                ? 'Abrir PDF'
+                                : 'Abrir';
+    final openIcon = e.isDir
+        ? Icons.folder_open
+        : isArchive
+            ? Icons.folder_zip
+            : isApk
+                ? Icons.android
+                : imageExts.contains(e.ext)
+                    ? Icons.image
+                    : videoExts.contains(e.ext)
+                        ? Icons.play_circle_fill
+                        : audioExts.contains(e.ext)
+                            ? Icons.music_note
+                            : e.ext == 'pdf'
+                                ? Icons.picture_as_pdf
+                                : Icons.open_in_new;
     await showModalBottomSheet<void>(
       context: context,
       backgroundColor: Colors.transparent,
       isScrollControlled: true,
       builder: (c) => ElectricMenuSheet(
-        title: multi ? '${targets.length} elementos' : e.name,
-        subtitle: multi ? null : e.path,
+        title: multi ? '${targets.length} elementos seleccionados' : e.name,
+        subtitle: multi ? e.name : e.path,
         children: [
-          _mi(c, Icons.open_in_new, multi ? 'Abrir este' : 'Abrir',
+          _mi(c, openIcon, multi ? '$openLabel (solo este)' : openLabel,
               () => _open(e)),
-          _mi(c, Icons.apps, 'Abrir con…',
-              () => Native.openWith(e.path, '*/*')),
-          _mi(c, Icons.copy, 'Copiar', () => _copyMove(targets, move: false)),
-          _mi(c, Icons.content_cut, 'Mover',
+          if (isApk && !multi)
+            _mi(c, Icons.install_mobile, 'Instalar', () async {
+              try {
+                await Native.installApk(e.path);
+              } catch (err) {
+                _msg('No se pudo iniciar la instalación: $err');
+              }
+            }),
+          if (canExtract && !multi) ...[
+            _mi(c, Icons.unarchive, 'Extraer aquí', () async {
+              if (await extractArchiveTo(context, e.path, 'here')) {
+                _buildIndex();
+              }
+            }),
+            _mi(c, Icons.create_new_folder, 'Extraer en carpeta nueva',
+                () async {
+              if (await extractArchiveTo(context, e.path, 'new')) {
+                _buildIndex();
+              }
+            }),
+            _mi(c, Icons.drive_file_move, 'Extraer en otra ruta…', () async {
+              if (await extractArchiveTo(context, e.path, 'pick')) {
+                _buildIndex();
+              }
+            }),
+          ],
+          if (!e.isDir && !multi)
+            _mi(c, Icons.apps, 'Abrir con…', () async {
+              if (!await Native.openWith(e.path, '*/*')) {
+                _msg('Ninguna app puede abrir ${e.name}');
+              }
+            }),
+          _mi(c, Icons.copy, multi ? 'Copiar ${targets.length} a…' : 'Copiar a…',
+              () => _copyMove(targets, move: false)),
+          _mi(c, Icons.content_cut,
+              multi ? 'Mover ${targets.length} a…' : 'Mover a…',
               () => _copyMove(targets, move: true)),
+          _mi(c, Icons.share, multi ? 'Compartir ${targets.length}' : 'Compartir',
+              () => showShareSheet(context, targets)),
+          _mi(c, Icons.archive,
+              multi ? 'Comprimir ${targets.length} a ZIP' : 'Comprimir a ZIP',
+              () async {
+            final zip = await compressToZip(context, targets);
+            if (zip != null) _buildIndex();
+          }),
           if (!multi)
             _mi(c, Icons.drive_file_rename_outline, 'Renombrar',
                 () => _rename(e)),
-          _mi(c, Icons.delete, 'Eliminar (papelera)', () => _delete(targets)),
           _mi(
               c,
-              Favorites.contains(e.path) ? Icons.star : Icons.star_border,
-              Favorites.contains(e.path)
-                  ? 'Quitar de favoritos'
-                  : 'Añadir a favoritos', () async {
+              fav ? Icons.star : Icons.star_border,
+              multi
+                  ? (targets.every((p) => Favorites.contains(p))
+                      ? 'Quitar ${targets.length} de favoritos'
+                      : 'Añadir ${targets.length} a favoritos')
+                  : (fav ? 'Quitar de favoritos' : 'Añadir a favoritos'),
+              () async {
             try {
-              final added = await Favorites.toggle(e.path);
-              _msg(added ? 'Añadido a favoritos ⭐' : 'Quitado de favoritos');
+              if (multi) {
+                if (targets.every((p) => Favorites.contains(p))) {
+                  await Favorites.removeAll(targets);
+                  _msg('Quitados de favoritos');
+                } else {
+                  await Favorites.addAll(targets);
+                  _msg('Añadidos a favoritos ⭐');
+                }
+              } else {
+                final added = await Favorites.toggle(e.path);
+                _msg(added ? 'Añadido a favoritos ⭐' : 'Quitado de favoritos');
+              }
             } catch (_) {
               _msg('No se pudo guardar el favorito');
             }
             if (mounted) setState(() {});
           }),
-          _mi(c, Icons.archive, 'Comprimir a ZIP', () async {
-            final zip = await compressToZip(context, targets);
-            if (zip != null) _buildIndex();
+          _mi(
+              c,
+              inSel ? Icons.check_circle : Icons.radio_button_unchecked,
+              inSel ? 'Quitar de la selección' : 'Seleccionar', () {
+            setState(() =>
+                inSel ? selected.remove(e.path) : selected.add(e.path));
           }),
-          _mi(c, Icons.info,
-              multi ? 'Propiedades de este' : 'Propiedades', () => _props(e)),
           _mi(c, Icons.folder_open, 'Ir a su carpeta', () {
             Navigator.push(
                 context,
@@ -498,37 +590,41 @@ class _SearchState extends State<SearchScreen> {
                     builder: (_) => ExplorerScreen(
                         title: 'Carpeta', path: File(e.path).parent.path)));
           }),
-          _mi(c, Icons.share, 'Compartir',
-              () => showShareSheet(context, targets)),
+          _mi(c, Icons.info,
+              multi ? 'Propiedades (solo este)' : 'Propiedades', () => _props(e)),
           _mi(
               c,
-              selected.contains(e.path)
-                  ? Icons.check_circle
-                  : Icons.radio_button_unchecked,
-              selected.contains(e.path)
-                  ? 'Quitar de la selección'
-                  : 'Seleccionar', () {
-            setState(() => selected.contains(e.path)
-                ? selected.remove(e.path)
-                : selected.add(e.path));
-          }),
+              Icons.delete,
+              multi
+                  ? 'Eliminar ${targets.length} (papelera)'
+                  : 'Eliminar (papelera)',
+              () => _delete(targets)),
         ],
       ),
     );
   }
 
+  bool _menuFirst = true;
   Widget _mi(
-          BuildContext c, IconData icon, String title, VoidCallback action) =>
-      ElectricMenuItem(
+      BuildContext c, IconData icon, String title, VoidCallback action) {
+    // Primera opción con foco al abrir: en TV el D-pad empieza ahí
+    // (antes el menú de búsqueda abría sin foco inicial).
+    final first = _menuFirst;
+    _menuFirst = false;
+    return ElectricMenuItem(
         icon: icon,
         label: title,
-        color: title.startsWith('Eliminar') ? kRed : kCyan,
+        autofocus: first,
+        color: title.startsWith('Eliminar')
+            ? kRed
+            : (title.startsWith('Compartir') ? kGold : kCyan),
         onTap: () async {
           Navigator.pop(c);
           await Future<void>.delayed(const Duration(milliseconds: 280));
           action();
         },
       );
+  }
 
   Future<void> _copyMove(List<String> targets, {required bool move}) async {
     final dest = await pickFolder(context,

@@ -725,6 +725,160 @@ Future<File?> compressToZip(BuildContext context, List<String> paths,
 }
 
 /// Pantalla principal de la fase 2: explorar un comprimido por dentro.
+/// Extracción directa de un comprimido completo desde el menú ⋮ del
+/// explorador o de búsqueda (sin pasar por la pantalla del comprimido):
+/// modo 'here' = junto al comprimido, 'new' = carpeta nueva con su
+/// nombre, 'pick' = selector de destino. Con progreso, cancelación,
+/// contraseña en ZIP cifrado y rutas seguras (anti zip-slip).
+/// Devuelve true si extrajo al menos un archivo.
+Future<bool> extractArchiveTo(
+    BuildContext context, String archivePath, String mode) async {
+  final here = File(archivePath).parent.path;
+  String? dest;
+  if (mode == 'here') dest = here;
+  if (mode == 'new') {
+    dest = await _uniquePath('$here/${_stem(_base(archivePath))}');
+  }
+  if (mode == 'pick') {
+    dest = await pickFolder(context, initial: here, title: 'Extraer en…');
+  }
+  if (dest == null || !context.mounted) return false;
+  final destDir = dest;
+
+  List<_Entry>? entries;
+  try {
+    entries = _decode(archivePath, null);
+    final f = entries.where((e) => e.isFile).firstOrNull;
+    if (f?.file != null) {
+      final _ = f!.file!.content;
+    }
+  } catch (_) {
+    entries = null;
+  }
+  if (entries == null) {
+    // ZIP cifrado: hasta 3 intentos de contraseña, igual que la pantalla.
+    final isZip = archivePath.toLowerCase().endsWith('.zip') ||
+        archivePath.toLowerCase().endsWith('.jar');
+    if (isZip) {
+      for (var attempt = 0; attempt < 3 && entries == null; attempt++) {
+        if (!context.mounted) return false;
+        final pwd = await _askArchivePassword(
+            context,
+            attempt == 0
+                ? 'Este ZIP puede estar protegido con contraseña.'
+                : 'Contraseña incorrecta o archivo dañado. Inténtalo de nuevo.');
+        if (pwd == null) break;
+        try {
+          entries = _decode(archivePath, pwd);
+          final f = entries.where((e) => e.isFile).firstOrNull;
+          if (f?.file != null) {
+            final _ = f!.file!.content;
+          }
+        } catch (_) {
+          entries = null;
+        }
+      }
+    }
+  }
+  if (entries == null) {
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('No se pudo abrir el comprimido para extraerlo')));
+    }
+    return false;
+  }
+
+  await Directory(destDir).create(recursive: true);
+  final files = entries.where((e) => e.isFile).toList();
+  final dirs = entries.where((e) => !e.isFile).toList();
+  final total = files.fold<int>(0, (s, e) => s + e.size);
+  var written = 0;
+  var extracted = 0;
+  var skipped = 0;
+  var errors = 0;
+  if (!context.mounted) return false;
+  final ok = await runWithProgress(context, title: 'Extrayendo…',
+      task: (onProgress, isCancelled) async {
+    for (final d in dirs) {
+      final target = _safeJoin(destDir, d.path);
+      if (target == null) {
+        skipped++;
+        continue;
+      }
+      try {
+        await Directory(target).create(recursive: true);
+      } catch (_) {
+        errors++;
+      }
+    }
+    for (final e in files) {
+      if (isCancelled()) return;
+      final target = _safeJoin(destDir, e.path);
+      if (target == null) {
+        skipped++;
+        continue;
+      }
+      onProgress(total == 0 ? 0 : written / total, e.name);
+      try {
+        final out = File(await _uniquePath(target));
+        await out.parent.create(recursive: true);
+        final stream = OutputFileStream(out.path);
+        e.file!.writeContent(stream);
+        await stream.close();
+        written += e.size;
+        extracted++;
+        onProgress(total == 0 ? 1 : written / total, e.name);
+        await Future<void>.delayed(Duration.zero);
+      } catch (_) {
+        errors++;
+      }
+    }
+    onProgress(1, 'Listo');
+  });
+  if (context.mounted) {
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      duration: const Duration(seconds: 8),
+      content: Text(ok
+          ? '$extracted archivo(s) extraído(s) en $destDir'
+              '${skipped > 0 ? ' · $skipped omitido(s)' : ''}'
+              '${errors > 0 ? ' · $errors con error' : ''}'
+          : 'Extracción cancelada: quedan $extracted archivo(s) '
+              'extraído(s) en $destDir'
+              '${errors > 0 ? ' · $errors con error' : ''}'),
+    ));
+  }
+  return extracted > 0;
+}
+
+Future<String?> _askArchivePassword(BuildContext context, String message) {
+  final ctrl = TextEditingController();
+  return showDialog<String>(
+    context: context,
+    builder: (c) => AlertDialog(
+      title: const Text('Contraseña'),
+      content: Column(mainAxisSize: MainAxisSize.min, children: [
+        Text(message),
+        const SizedBox(height: 10),
+        TextField(
+          controller: ctrl,
+          obscureText: true,
+          autofocus: true,
+          decoration: const InputDecoration(
+              labelText: 'Contraseña del ZIP', border: OutlineInputBorder()),
+          onSubmitted: (v) => Navigator.pop(c, v),
+        ),
+      ]),
+      actions: [
+        TextButton(
+            onPressed: () => Navigator.pop(c), child: const Text('Cancelar')),
+        FilledButton(
+            onPressed: () => Navigator.pop(c, ctrl.text),
+            child: const Text('Abrir')),
+      ],
+    ),
+  );
+}
+
 class ArchiveScreen extends StatefulWidget {
   final String path;
   const ArchiveScreen({super.key, required this.path});

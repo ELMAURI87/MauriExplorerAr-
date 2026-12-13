@@ -189,36 +189,80 @@ class _ES extends State<ExplorerScreen> {
     else if({'txt','md','json','xml','csv','log','dart','kt','java','py','js','html','css'}.contains(it.ext)) v=TextViewer(item:it);
     if(v!=null) Navigator.push(context, MaterialPageRoute(builder:(_)=>v!));
     else { Native.openWith(it.path, '*/*').then((ok){ if(!ok) _msg('Ninguna app puede abrir ${it.name}'); }); } }
+  /// Menú ⋮ de cada elemento: muestra las opciones que corresponden
+  /// según el tipo (carpeta, comprimido, APK, imagen/vídeo/audio/PDF,
+  /// archivo) y el contexto (Papelera, Favoritos, Biblioteca, selección
+  /// múltiple). Antes era una lista genérica: «Abrir con…» en carpetas,
+  /// un solo «Extraer…» sin extraer de verdad, APK sin Instalar, sin
+  /// Organizar en carpetas, sin Seleccionar, y si había selección
+  /// activa el menú actuaba sobre los seleccionados aunque tocaras el
+  /// ⋮ de otro elemento (título de uno, acciones de otros).
   Future<void> _menu(FileItem it) async {
     _menuFirst=true;
-    final sel = selected.isNotEmpty ? selected.toList() : [it.path];
-    if(isTrash){ await showModalBottomSheet(context:context, backgroundColor:Colors.transparent, isScrollControlled:true, builder:(c)=>ElectricMenuSheet(title:it.name, children:[
-      _mi(c, Icons.open_in_new, 'Abrir', ()=>_open(it)),
-      _mi(c, Icons.apps, 'Abrir con…', () async { if(!await Native.openWith(it.path,'*/*')) _msg('Ninguna app puede abrir ${it.name}'); }),
-      _mi(c, Icons.restore_from_trash, sel.length>1?'Restaurar ${sel.length} elemento(s)':'Restaurar', ()=>_restoreSel(sel)),
-      _mi(c, Icons.delete_forever, sel.length>1?'Eliminar definitivo ${sel.length}':'Eliminar definitivo', ()=>_deleteForeverSel(sel)),
-      _mi(c, Icons.info, sel.length>1?'Propiedades (solo este)':'Propiedades', ()=>_props(it)),
-    ])); return; }
+    // Alcance: si este elemento forma parte de la selección, el menú
+    // actúa sobre toda la selección; si no, solo sobre este elemento.
+    final inSel = selected.contains(it.path);
+    final sel = inSel ? selected.toList() : [it.path];
     final multi = sel.length>1;
-    await showModalBottomSheet(context:context, backgroundColor:Colors.transparent, isScrollControlled:true, builder:(c)=>ElectricMenuSheet(title:it.name, children:[
-      _mi(c, Icons.open_in_new, multi?'Abrir (solo este)':'Abrir', ()=>_open(it)),
-      _mi(c, Icons.apps, 'Abrir con…', () async { if(!await Native.openWith(it.path,'*/*')) _msg('Ninguna app puede abrir ${it.name}'); }),
-      _mi(c, Icons.copy, multi?'Copiar ${sel.length} a…':'Copiar a…', ()=>_copyMove(sel, move:false)),
-      _mi(c, Icons.content_cut, multi?'Mover ${sel.length} a…':'Mover a…', ()=>_copyMove(sel, move:true)),
-      _mi(c, Icons.drive_file_rename_outline, multi?'Renombrar (solo este)':'Renombrar', ()=>_rename(it)),
-      // Eliminar desde el menú = misma confirmación y conteo que la barra
-      // (antes borraba todo sin confirmar y sin capturar errores).
-      _mi(c, Icons.delete, multi?'Eliminar ${sel.length} (papelera)':'Eliminar (papelera)', () async {
-        if(selected.isEmpty) selected.add(it.path);
-        await _deleteSelected(); }),
-      _mi(c, Favorites.contains(it.path)?Icons.star:Icons.star_border, Favorites.contains(it.path)?'Quitar de favoritos':'Añadir a favoritos', ()=>_toggleFav(it)),
-      _mi(c, Icons.share, multi?'Compartir ${sel.length}':'Compartir', ()=>_share(sel)),
-      _mi(c, Icons.archive, multi?'Comprimir ${sel.length} a ZIP':'Comprimir a ZIP', () async { await compressToZip(context, sel, destDir: isLibrary||isFixed?File(it.path).parent.path:path); _load(); }),
-      if(archiveExts.contains(it.ext)) _mi(c, Icons.unarchive, 'Extraer…', ()=>Navigator.push(context, MaterialPageRoute(builder:(_)=>ArchiveScreen(path:it.path)))),
-      _mi(c, Icons.folder_open, 'Ir a su carpeta', ()=>Navigator.push(context, MaterialPageRoute(
-        builder:(_)=>ExplorerScreen(title:'Carpeta', path:File(it.path).parent.path)))),
-      _mi(c, Icons.info, multi?'Propiedades (solo este)':'Propiedades', ()=>_props(it)),
-    ])); }
+    final fav = Favorites.contains(it.path);
+    final isArchive = !it.isDir && archiveExts.contains(it.ext);
+    final canExtract = isArchive && isBrowsableArchive(it.path);
+    final isApk = !it.isDir && it.ext=='apk';
+    final openLabel = it.isDir ? 'Abrir carpeta'
+      : isArchive ? 'Explorar comprimido'
+      : isApk ? 'Información y permisos'
+      : imageExts.contains(it.ext) ? 'Abrir imagen'
+      : videoExts.contains(it.ext) ? 'Reproducir vídeo'
+      : audioExts.contains(it.ext) ? 'Reproducir audio'
+      : it.ext=='pdf' ? 'Abrir PDF'
+      : 'Abrir';
+    final openIcon = it.isDir ? Icons.folder_open
+      : isArchive ? Icons.folder_zip
+      : isApk ? Icons.android
+      : imageExts.contains(it.ext) ? Icons.image
+      : videoExts.contains(it.ext) ? Icons.play_circle_fill
+      : audioExts.contains(it.ext) ? Icons.music_note
+      : it.ext=='pdf' ? Icons.picture_as_pdf
+      : Icons.open_in_new;
+    await showModalBottomSheet(context:context, backgroundColor:Colors.transparent, isScrollControlled:true,
+      builder:(c)=>ElectricMenuSheet(
+        title: multi ? '${sel.length} elementos seleccionados' : it.name,
+        subtitle: multi ? it.name : (it.isDir ? 'Carpeta · ${it.path}' : '${fmtSize(it.size)} · ${it.path}'),
+        children: isTrash ? [
+          if(it.isDir) _mi(c, Icons.folder_open, 'Ver contenido', ()=>_open(it)),
+          _mi(c, Icons.restore_from_trash, multi?'Restaurar ${sel.length} elemento(s)':'Restaurar a su carpeta', ()=>_restoreSel(sel)),
+          _mi(c, Icons.info, multi?'Propiedades (solo este)':'Propiedades', ()=>_props(it)),
+          _mi(c, Icons.delete_forever, multi?'Eliminar definitivo ${sel.length}':'Eliminar definitivo', ()=>_deleteForeverSel(sel)),
+        ] : [
+          _mi(c, openIcon, multi?'$openLabel (solo este)':openLabel, ()=>_open(it)),
+          if(isApk && !multi) _mi(c, Icons.install_mobile, 'Instalar', () async {
+            try{ await Native.installApk(it.path); }
+            catch(e){ _msg('No se pudo iniciar la instalación: $e'); } }),
+          if(canExtract && !multi) ...[
+            _mi(c, Icons.unarchive, 'Extraer aquí', () async { if(await extractArchiveTo(context, it.path, 'here')) _load(); }),
+            _mi(c, Icons.create_new_folder, 'Extraer en carpeta nueva', () async { if(await extractArchiveTo(context, it.path, 'new')) _load(); }),
+            _mi(c, Icons.drive_file_move, 'Extraer en otra ruta…', () async { if(await extractArchiveTo(context, it.path, 'pick')) _load(); }),
+          ],
+          if(it.isDir && !multi) _mi(c, Icons.auto_awesome_motion, 'Organizar por tipo (esta carpeta)', ()=>_organizeIn(it.path)),
+          if(!it.isDir && !multi) _mi(c, Icons.apps, 'Abrir con…', () async { if(!await Native.openWith(it.path,'*/*')) _msg('Ninguna app puede abrir ${it.name}'); }),
+          _mi(c, Icons.copy, multi?'Copiar ${sel.length} a…':'Copiar a…', ()=>_copyMove(sel, move:false)),
+          _mi(c, Icons.content_cut, multi?'Mover ${sel.length} a…':'Mover a…', ()=>_copyMove(sel, move:true)),
+          _mi(c, Icons.share, multi?'Compartir ${sel.length}':'Compartir', ()=>_share(sel)),
+          _mi(c, Icons.archive, multi?'Comprimir ${sel.length} a ZIP':'Comprimir a ZIP', () async { await compressToZip(context, sel, destDir: isLibrary||isFixed?File(it.path).parent.path:path); _load(); }),
+          if(!multi) _mi(c, Icons.drive_file_rename_outline, 'Renombrar', ()=>_rename(it)),
+          _mi(c, fav?Icons.star:Icons.star_border, multi?(sel.every((p)=>Favorites.contains(p))?'Quitar ${sel.length} de favoritos':'Añadir ${sel.length} a favoritos'):(fav?'Quitar de favoritos':'Añadir a favoritos'),
+            ()=> multi?_toggleFavSel(sel):_toggleFav(it)),
+          _mi(c, inSel?Icons.check_circle:Icons.radio_button_unchecked, inSel?'Quitar de la selección':'Seleccionar',
+            ()=>setState(()=> inSel?selected.remove(it.path):selected.add(it.path))),
+          if(isLibrary||isFixed||File(it.path).parent.path!=path)
+            _mi(c, Icons.folder_open, 'Ir a su carpeta', ()=>Navigator.push(context, MaterialPageRoute(
+              builder:(_)=>ExplorerScreen(title:'Carpeta', path:File(it.path).parent.path)))),
+          _mi(c, Icons.info, multi?'Propiedades (resumen)':'Propiedades', ()=> multi?_propsSelected():_props(it)),
+          // Eliminar desde el menú = misma confirmación y conteo que la barra.
+          _mi(c, Icons.delete, multi?'Eliminar ${sel.length} (papelera)':'Eliminar (papelera)', () async {
+            if(!selected.contains(it.path)){ selected.clear(); selected.add(it.path); }
+            await _deleteSelected(); }),
+        ])); }
   Future<void> _toggleFav(FileItem it) async {
     try{ final added=await Favorites.toggle(it.path);
       _msg(added?'Añadido a favoritos ⭐':'Quitado de favoritos'); }
@@ -433,14 +477,22 @@ class _ES extends State<ExplorerScreen> {
   }
   Future<void> _organize() async {
     if(isLibrary || isTrash || isFixed) return;
-    final files=items.where((e)=>!e.isDir).toList();
+    await _organizeIn(path);
+  }
+  /// Organizar por tipo en una carpeta concreta (la actual o la del
+  /// elemento del menú ⋮): mismos grupos, confirmación y deshacer.
+  Future<void> _organizeIn(String folder) async {
+    List<FileItem> files;
+    try{ files=(await listDir(folder, hidden:hidden, sort:SortMode.name, asc:true))
+        .where((e)=>!e.isDir).toList(); }
+    catch(_){ _msg('No se pudo leer la carpeta para organizarla'); return; }
     if(files.isEmpty){ _msg('No hay archivos sueltos que organizar en esta carpeta'); return; }
     final groups=<String,List<FileItem>>{};
     for(final f in files) groups.putIfAbsent(_typeFolder(f.ext),()=>[]).add(f);
     final ok=await showDialog<bool>(context:context, builder:(c)=>AlertDialog(
       icon:const OrbIcon3D(icon:Icons.auto_awesome_motion, color:kCyan, size:56),
       title:const Text('Organizar por tipo'),
-      content:Text('Se moverán ${files.length} archivo(s) de esta carpeta a:\n\n'
+      content:Text('Se moverán ${files.length} archivo(s) de «${folder.split('/').last}» a:\n\n'
         '${groups.entries.map((e)=>'• ${e.key}: ${e.value.length}').join('\n')}\n\n'
         'Las subcarpetas no se tocan y nada se sobrescribe. Podrás deshacerlo.'),
       actions:[TextButton(onPressed:()=>Navigator.pop(c,false), child:const Text('Cancelar')),
@@ -455,7 +507,7 @@ class _ES extends State<ExplorerScreen> {
           const SizedBox(height:12), Text('${(v*files.length).round()} de ${files.length} archivo(s)')]))));
     final moves=<(String,String)>[]; var done=0; var errors=0;
     for(final entry in groups.entries){
-      final dir=Directory('$path/${entry.key}');
+      final dir=Directory('$folder/${entry.key}');
       try{ await dir.create(recursive:true); }catch(_){ errors+=entry.value.length; done+=entry.value.length; progress.value=done/files.length; continue; }
       for(final f in entry.value){
         try{
@@ -470,7 +522,7 @@ class _ES extends State<ExplorerScreen> {
     if(mounted) Navigator.pop(context); // cierra progreso
     for(final (o,d) in moves) await Favorites.remap(o,d);
     try{ final s=await Store.load();
-      s['lastOrganize']={'folder':path,'at':DateTime.now().toIso8601String(),
+      s['lastOrganize']={'folder':folder,'at':DateTime.now().toIso8601String(),
         'moves':moves.map((m)=>[m.$1,m.$2]).toList()};
       await Store.save(s); }catch(_){}
     selected.clear(); await _load();
@@ -492,7 +544,7 @@ class _ES extends State<ExplorerScreen> {
           }catch(_){}
         }
         for(final name in groups.keys){
-          try{ final d=Directory('$path/$name');
+          try{ final d=Directory('$folder/$name');
             if(await d.exists() && await d.list().isEmpty) await d.delete(); }catch(_){}
         }
         try{ final s=await Store.load(); s.remove('lastOrganize'); await Store.save(s); }catch(_){}

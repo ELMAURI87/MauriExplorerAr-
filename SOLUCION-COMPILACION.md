@@ -306,6 +306,33 @@ versión encima de la anterior sin desinstalar y sin perder datos.
   fresco en explorador y búsqueda); al vaciar la Papelera o eliminar
   definitivo se quita. Misma firma estable de siempre.
 
+## v2.0.17 (2026-12-13) — menú ⋮ con las opciones de cada elemento
+- Petición de Mauricio: el menú emergente de los tres puntitos debe
+  mostrar las opciones que corresponden a cada elemento. Auditoría:
+  el menú era una lista genérica igual para todo («Abrir con…» también
+  en carpetas, comprimidos con un solo «Extraer…» que no extraía,
+  APK sin Instalar, carpetas sin Organizar por tipo, sin opción
+  Seleccionar en el explorador, «Abrir» en la Papelera para archivos,
+  y si había selección activa el menú actuaba sobre los seleccionados
+  aunque tocaras el ⋮ de otro elemento: título de uno, acciones de
+  otros).
+- Menú rehecho por tipo y contexto (explorador y búsqueda, misma
+  lógica): carpeta (Abrir carpeta, Organizar por tipo de esa carpeta
+  vía `_organizeIn`), comprimido (Explorar comprimido + Extraer aquí /
+  en carpeta nueva / en otra ruta, extracción directa nueva
+  `extractArchiveTo` en archives.dart con contraseña y progreso),
+  APK (Instalar + Información y permisos), imagen/vídeo/audio/PDF
+  (Abrir/Reproducir con su visor + Abrir con…), archivo (Abrir, Abrir
+  con…), y comunes: Copiar/Mover a…, Compartir, Comprimir a ZIP,
+  Renombrar, Favoritos, Seleccionar/Quitar de la selección, Ir a su
+  carpeta (solo si no estás ya en ella), Propiedades y Eliminar
+  (papelera) al final en rojo. Papelera: Ver contenido (carpetas),
+  Restaurar a su carpeta, Propiedades, Eliminar definitivo.
+  Selección múltiple: título «N elementos seleccionados» y alcance
+  correcto (solo actúa sobre la selección si el elemento tocado
+  forma parte de ella). Menú de búsqueda con foco inicial para D-pad
+  en TV. Misma firma estable de siempre.
+
 ## v2.0.16 (2026-12-12) — botón Menú principal en el navegador
 - Petición de Mauricio: tras navegar por muchas páginas, para volver
   al menú principal había que pulsar atrás página a página. Ahora el
