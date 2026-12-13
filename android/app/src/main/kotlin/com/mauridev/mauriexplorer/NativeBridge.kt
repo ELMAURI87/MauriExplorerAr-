@@ -321,6 +321,15 @@ object NativeBridge {
             Handler(Looper.getMainLooper()).post { result.success(bytes) }
           }.start()
         }
+        // Duración de vídeo/audio en ms (v2.0.20: insignia de duración
+        // en la galería del servidor explorable). -1 si no se conoce.
+        "mediaDuration" -> {
+          val path = call.argument<String>("path") ?: ""
+          Thread {
+            val ms = try { mediaDurationMs(path) } catch (e: Exception) { -1L }
+            Handler(Looper.getMainLooper()).post { result.success(ms) }
+          }.start()
+        }
         // Archivos recibidos por SEND/SEND_MULTIPLE/VIEW: se copian a
         // Descargas/MauriExplorerAr/Recibidos y se devuelven rutas
         // reales. Antes se devolvían los content:// tal cual y la app
@@ -487,7 +496,10 @@ object NativeBridge {
     if (cache.isFile && cache.length() > 0) return cache.readBytes()
     val ext = f.extension.lowercase()
     val bmp: Bitmap = when (ext) {
-      "mp4","mkv","avi","mov","webm","3gp","ts" -> videoThumb(f)
+      // v2.0.20: imágenes también (la galería web del servidor las
+      // pide reducidas; en la app se sigue usando Image.file).
+      "jpg","jpeg","png","gif","webp","bmp","heic" -> imageThumb(f)
+      "mp4","mkv","avi","mov","webm","3gp","ts","m4v" -> videoThumb(f)
       "pdf" -> pdfThumb(f)
       "docx","xlsx","pptx","odt","ods","odp","epub" -> zipThumb(f)
       "mp3","m4a","flac","ogg","opus","aac","wav" -> audioThumb(f)
@@ -508,6 +520,47 @@ object NativeBridge {
     val r = max.toFloat() / maxOf(w, h)
     return Bitmap.createScaledBitmap(b, (w * r).toInt().coerceAtLeast(1),
       (h * r).toInt().coerceAtLeast(1), true)
+  }
+
+  /// Imagen reducida a ~360 px respetando la orientación EXIF.
+  private fun imageThumb(f: File): Bitmap? {
+    return try {
+      val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+      BitmapFactory.decodeFile(f.absolutePath, bounds)
+      if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+      var sample = 1
+      while (bounds.outWidth / (sample * 2) >= 360 &&
+          bounds.outHeight / (sample * 2) >= 360) sample *= 2
+      val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+      var bmp = BitmapFactory.decodeFile(f.absolutePath, opts) ?: return null
+      try {
+        val exif = android.media.ExifInterface(f.absolutePath)
+        val rot = when (exif.getAttributeInt(
+            android.media.ExifInterface.TAG_ORIENTATION,
+            android.media.ExifInterface.ORIENTATION_NORMAL)) {
+          android.media.ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+          android.media.ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+          android.media.ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+          else -> 0f
+        }
+        if (rot != 0f) {
+          val m = android.graphics.Matrix().apply { postRotate(rot) }
+          bmp = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, m, true)
+        }
+      } catch (_: Exception) {}
+      bmp
+    } catch (_: Exception) { null }
+  }
+
+  private fun mediaDurationMs(path: String): Long {
+    val r = MediaMetadataRetriever()
+    return try {
+      r.setDataSource(path)
+      r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+        ?.toLongOrNull() ?: -1L
+    } catch (_: Exception) { -1L } finally {
+      try { r.release() } catch (_: Exception) {}
+    }
   }
 
   private fun videoThumb(f: File): Bitmap? {

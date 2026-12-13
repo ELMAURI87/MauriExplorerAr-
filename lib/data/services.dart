@@ -59,6 +59,10 @@ class Native {
   /// en disco nativa. Null si no se puede generar.
   static Future<Uint8List?> thumbnail(String path) async =>
       await _c.invokeMethod<Uint8List>('thumbnail', {'path': path});
+  /// Duración de vídeo/audio en ms (v2.0.20, galería del servidor
+  /// explorable). -1 si no se conoce.
+  static Future<int> mediaDuration(String path) async =>
+      await _c.invokeMethod<int>('mediaDuration', {'path': path}) ?? -1;
 }
 /// Volumen de almacenamiento detectado (interno, SD, USB OTG).
 class VolumeInfo {

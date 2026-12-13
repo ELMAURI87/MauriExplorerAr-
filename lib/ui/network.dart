@@ -868,17 +868,7 @@ class LocalNode {
     }
     final seg = req.uri.pathSegments; // [explore, token, sub...]
     if (seg.length < 2) {
-      final items = sharedFolders.map((f) =>
-          '<li>📁 <a href="/explore/${_folderToken(f)}">${_esc(_base(f))}</a></li>').join();
-      resp.write('<!DOCTYPE html><html lang="es"><head><meta charset="utf-8">'
-          '<meta name="viewport" content="width=device-width,initial-scale=1">'
-          '<title>MauriExplorerAr</title><style>body{font-family:sans-serif;'
-          'background:#04101F;color:#fff;padding:24px}a{color:#19C2FF;'
-          'font-size:18px}li{margin:12px 0}</style></head><body>'
-          '<h1>Explorar ${_esc(_deviceName())}</h1>'
-          '<p>Creado por Mauricio Flores · ${exploreWrite ? 'lectura y escritura' : 'solo lectura'}</p>'
-          '${sharedFolders.isEmpty ? '<p>No hay carpetas compartidas todavía.</p>' : '<ul>$items</ul>'}'
-          '</body></html>');
+      resp.write(_exploreRootPage());
       await resp.close();
       return;
     }
@@ -961,34 +951,7 @@ class LocalNode {
     }
     final type = await FileSystemEntity.type(target);
     if (type == FileSystemEntityType.file) {
-      final file = File(target);
-      final len = await file.length();
-      resp.headers.contentType = ContentType.binary;
-      resp.headers.set('Content-Disposition',
-          'attachment; filename="${_base(target)}"');
-      resp.headers.set('Accept-Ranges', 'bytes');
-      // Range: permite reanudar descargas y reproducir vídeo en streaming.
-      final range = req.headers.value('range');
-      var start = 0;
-      var end = len - 1;
-      var partial = false;
-      if (range != null && range.startsWith('bytes=')) {
-        final parts = range.substring(6).split('-');
-        final s0 = int.tryParse(parts.first.trim());
-        final e0 = parts.length > 1 ? int.tryParse(parts[1].trim()) : null;
-        if (s0 != null && s0 >= 0 && s0 < len) {
-          start = s0;
-          end = (e0 != null && e0 >= start && e0 < len) ? e0 : len - 1;
-          partial = true;
-        }
-      }
-      if (partial) {
-        resp.statusCode = HttpStatus.partialContent;
-        resp.headers.set('Content-Range', 'bytes $start-$end/$len');
-      }
-      resp.contentLength = end - start + 1;
-      await resp.addStream(file.openRead(start, end + 1));
-      await resp.close();
+      await _exploreFile(req, target);
       return;
     }
     if (type != FileSystemEntityType.directory) {
@@ -997,55 +960,428 @@ class LocalNode {
       await resp.close();
       return;
     }
-    final entries = <FileSystemEntity>[];
-    await for (final e in Directory(target).list(followLinks: false)) {
-      if (!_base(e.path).startsWith('.')) entries.add(e);
-    }
-    entries.sort((a, b) {
-      final ad = a is Directory, bd = b is Directory;
-      if (ad != bd) return ad ? -1 : 1;
-      return _base(a.path).toLowerCase().compareTo(_base(b.path).toLowerCase());
-    });
-    final buf = StringBuffer('<!DOCTYPE html><html lang="es"><head>'
-        '<meta charset="utf-8"><meta name="viewport" '
-        'content="width=device-width,initial-scale=1">'
-        '<title>${_esc(_base(target))}</title><style>'
-        'body{font-family:sans-serif;background:#04101F;color:#fff;padding:24px}'
-        'a{color:#19C2FF;font-size:18px}li{margin:12px 0}'
-        'button{background:#00E5FF;border:0;padding:10px 18px;border-radius:12px}'
-        '</style></head><body><h1>📁 ${_esc(_base(target))}</h1>');
-    if (rel.isNotEmpty) {
-      final parent = seg.sublist(0, seg.length - 1).join('/');
-      buf.write('<p><a href="/$parent">⬆ Subir</a></p>');
-    } else {
-      buf.write('<p><a href="/explore">⬆ Carpetas compartidas</a></p>');
-    }
-    buf.write('<ul>');
-    for (final e in entries) {
-      final name = _base(e.path);
-      final href = '/explore/${seg[1]}${rel.isEmpty ? '' : '/$rel'}/${Uri.encodeComponent(name)}';
-      buf.write('<li>${e is Directory ? '📁' : '📄'} '
-          '<a href="$href">${_esc(name)}</a>');
-      if (exploreWrite) {
-        buf.write(' <button onclick="if(confirm(\'¿Borrar ${_esc(name)}?\'))'
-            'fetch(\'$href?delete=1\',{method:\'POST\'}).then(()=>location.reload())">Borrar</button>');
-      }
-      buf.write('</li>');
-    }
-    buf.write('</ul>');
-    if (exploreWrite) {
-      buf.write('<h3>Subir aquí</h3><input type="file" id="f" multiple><br><br>'
-          '<button onclick="send()">Subir</button><p id="s"></p><script>'
-          'async function send(){const fs=document.getElementById(\'f\').files;'
-          'const s=document.getElementById(\'s\');'
-          'for(const file of fs){s.textContent=\'Subiendo \'+file.name;'
-          'await fetch(location.pathname+\'?upload=\'+encodeURIComponent(file.name),'
-          '{method:\'POST\',body:file});}location.reload();}</script>');
-    }
-    buf.write('</body></html>');
-    resp.write(buf.toString());
+    resp.write(await _exploreDirPage(seg[1], rel, target));
     await resp.close();
   }
+
+  // ---- Galería web del servidor explorable (v2.0.20) ----
+  // Vista previa con miniaturas para saber qué vídeo o imagen se
+  // descarga antes de bajarlo: cuadrícula/lista, visor de imágenes,
+  // reproductor de vídeo/audio con streaming por rangos, PDF en el
+  // navegador, buscador y ordenación. Todo pasa por el mismo
+  // confinamiento y PIN de _serveExplore.
+
+  static const _thumbKinds = {'image', 'video', 'audio', 'pdf', 'doc', 'apk'};
+
+  String _kindFor(String name, bool isDir) {
+    if (isDir) return 'folder';
+    final ext = name.contains('.') ? name.split('.').last.toLowerCase() : '';
+    if (imageExts.contains(ext)) return 'image';
+    if (videoExts.contains(ext)) return 'video';
+    if (audioExts.contains(ext)) return 'audio';
+    if (ext == 'pdf') return 'pdf';
+    if (ext == 'apk') return 'apk';
+    if (const {'doc','docx','xls','xlsx','ppt','pptx','odt','ods','odp','epub','txt','md','rtf'}.contains(ext)) return 'doc';
+    if (const {'zip','rar','7z','tar','gz','xz','bz2'}.contains(ext)) return 'zip';
+    return 'file';
+  }
+
+  ContentType _viewContentType(String name) {
+    final ext = name.contains('.') ? name.split('.').last.toLowerCase() : '';
+    switch (ext) {
+      case 'jpg': case 'jpeg': return ContentType('image', 'jpeg');
+      case 'png': return ContentType('image', 'png');
+      case 'gif': return ContentType('image', 'gif');
+      case 'webp': return ContentType('image', 'webp');
+      case 'bmp': return ContentType('image', 'bmp');
+      case 'svg': return ContentType('image', 'svg+xml');
+      case 'mp4': case 'm4v': return ContentType('video', 'mp4');
+      case 'webm': return ContentType('video', 'webm');
+      case 'mov': return ContentType('video', 'quicktime');
+      case 'mkv': return ContentType('video', 'x-matroska');
+      case 'avi': return ContentType('video', 'x-msvideo');
+      case '3gp': return ContentType('video', '3gpp');
+      case 'ts': return ContentType('video', 'mp2t');
+      case 'mp3': return ContentType('audio', 'mpeg');
+      case 'm4a': return ContentType('audio', 'mp4');
+      case 'ogg': case 'opus': return ContentType('audio', 'ogg');
+      case 'wav': return ContentType('audio', 'wav');
+      case 'flac': return ContentType('audio', 'flac');
+      case 'aac': return ContentType('audio', 'aac');
+      case 'pdf': return ContentType('application', 'pdf');
+      case 'txt': case 'md': case 'log': return ContentType.text;
+      // HTML y demás texto se sirven como texto plano: un archivo
+      // compartido nunca debe ejecutar scripts en este origen.
+      default: return ContentType.text;
+    }
+  }
+
+  /// Sirve un archivo del servidor explorable según el modo:
+  /// ?thumb=1 miniatura JPEG, ?info=1 JSON con duración, ?view=1
+  /// en línea (visor/streaming) y sin parámetros descarga adjunta.
+  Future<void> _exploreFile(HttpRequest req, String target) async {
+    final resp = req.response;
+    final file = File(target);
+    final stat = await file.stat();
+    final len = stat.size;
+    final etag = '"$len-${stat.modified.millisecondsSinceEpoch}"';
+    final q = req.uri.queryParameters;
+    if (q['thumb'] == '1') {
+      if (req.headers.value('if-none-match') == etag) {
+        resp.statusCode = HttpStatus.notModified;
+        await resp.close();
+        return;
+      }
+      Uint8List? bytes;
+      try {
+        bytes = await Native.thumbnail(target);
+      } catch (_) {}
+      if (bytes == null || bytes.isEmpty) {
+        resp.statusCode = HttpStatus.notFound;
+        await resp.close();
+        return;
+      }
+      resp.headers.contentType = ContentType('image', 'jpeg');
+      resp.headers.set('Cache-Control', 'private, max-age=86400');
+      resp.headers.set('ETag', etag);
+      resp.contentLength = bytes.length;
+      resp.add(bytes);
+      await resp.close();
+      return;
+    }
+    if (q['info'] == '1') {
+      var dur = -1;
+      try {
+        dur = await Native.mediaDuration(target);
+      } catch (_) {}
+      resp.headers.contentType = ContentType.json;
+      resp.headers.set('Cache-Control', 'private, max-age=3600');
+      resp.write(jsonEncode({'dur': dur, 'size': len}));
+      await resp.close();
+      return;
+    }
+    final view = q['view'] == '1';
+    if (view) {
+      resp.headers.contentType = _viewContentType(_base(target));
+      resp.headers.set('Content-Disposition',
+          'inline; filename="${_base(target)}"');
+      // Un archivo compartido no debe poder ejecutar scripts en el
+      // origen del servidor (SVG/HTML): sandbox + nosniff.
+      resp.headers.set('Content-Security-Policy', 'sandbox');
+      resp.headers.set('X-Content-Type-Options', 'nosniff');
+      resp.headers.set('Cache-Control', 'private, max-age=3600');
+      resp.headers.set('ETag', etag);
+    } else {
+      resp.headers.contentType = ContentType.binary;
+      resp.headers.set('Content-Disposition',
+          'attachment; filename="${_base(target)}"');
+    }
+    resp.headers.set('Accept-Ranges', 'bytes');
+    // Range: reanudar descargas y reproducir vídeo/audio en streaming.
+    final range = req.headers.value('range');
+    var start = 0;
+    var end = len - 1;
+    var partial = false;
+    if (range != null && range.startsWith('bytes=')) {
+      final parts = range.substring(6).split('-');
+      final s0 = int.tryParse(parts.first.trim());
+      final e0 = parts.length > 1 ? int.tryParse(parts[1].trim()) : null;
+      if (s0 != null && s0 >= 0 && s0 < len) {
+        start = s0;
+        end = (e0 != null && e0 >= start && e0 < len) ? e0 : len - 1;
+        partial = true;
+      }
+    }
+    if (partial) {
+      resp.statusCode = HttpStatus.partialContent;
+      resp.headers.set('Content-Range', 'bytes $start-$end/$len');
+    }
+    resp.contentLength = end - start + 1;
+    await resp.addStream(file.openRead(start, end + 1));
+    await resp.close();
+  }
+
+  String _fmtDur(int ms) {
+    if (ms <= 0) return '';
+    final s = ms ~/ 1000;
+    final h = s ~/ 3600, m = (s % 3600) ~/ 60, ss = s % 60;
+    final mm = h > 0 ? m.toString().padLeft(2, '0') : '$m';
+    return '${h > 0 ? '$h:' : ''}$mm:${ss.toString().padLeft(2, '0')}';
+  }
+
+  String _fmtDate(DateTime d) {
+    String two(int n) => n.toString().padLeft(2, '0');
+    return '${two(d.day)}/${two(d.month)}/${d.year} ${two(d.hour)}:${two(d.minute)}';
+  }
+
+  /// Icono SVG por tipo (reserva cuando no hay miniatura).
+  String _kindIcon(String kind) {
+    const paths = {
+      'folder': 'M3 5a2 2 0 012-2h4l2 2h8a2 2 0 012 2v10a2 2 0 01-2 2H5a2 2 0 01-2-2z',
+      'image': 'M4 5h16a1 1 0 011 1v12a1 1 0 01-1 1H4a1 1 0 01-1-1V6a1 1 0 011-1zm4 3a2 2 0 100 4 2 2 0 000-4zm-3 9l4.5-4.5 3 3L17 11l3 3v3z',
+      'video': 'M4 5h16a1 1 0 011 1v12a1 1 0 01-1 1H4a1 1 0 01-1-1V6a1 1 0 011-1zm6 4v6l5-3z',
+      'audio': 'M9 18V6l10-2v11.5a3.5 3.5 0 11-2-3.16V6.6L11 8v10.5A3.5 3.5 0 119 18z',
+      'pdf': 'M6 2h8l5 5v13a2 2 0 01-2 2H6a2 2 0 01-2-2V4a2 2 0 012-2zm7 1v4h4z',
+      'doc': 'M6 2h8l5 5v13a2 2 0 01-2 2H6a2 2 0 01-2-2V4a2 2 0 012-2zm7 1v4h4zM8 12h8v2H8zm0 4h8v2H8z',
+      'apk': 'M7 4h10a2 2 0 012 2v12a2 2 0 01-2 2H7a2 2 0 01-2-2V6a2 2 0 012-2zm3 6v4h4v-4z',
+      'zip': 'M6 2h12a2 2 0 012 2v16a2 2 0 01-2 2H6a2 2 0 01-2-2V4a2 2 0 012-2zm5 0h2v4h-2zm0 6h2v3h-2zm0 5h2v3h-2z',
+      'file': 'M6 2h8l5 5v13a2 2 0 01-2 2H6a2 2 0 01-2-2V4a2 2 0 012-2zm7 1v4h4z',
+    };
+    final p = paths[kind] ?? paths['file']!;
+    return '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="$p"/></svg>';
+  }
+
+  static const _exploreCss = '''
+:root{--bg:#04101F;--card:#0A2138;--card2:#0D2A47;--cyan:#19C2FF;--lime:#7FA845;--txt:#EAF6FF;--mut:#9FB8CC;--line:#14507E}
+*{box-sizing:border-box}body{font-family:system-ui,-apple-system,'Segoe UI',sans-serif;background:radial-gradient(1200px 600px at 80% -10%,#0B3054 0,var(--bg) 55%);color:var(--txt);margin:0;padding:20px 16px 40px}
+header{max-width:1100px;margin:0 auto}
+h1{font-size:24px;margin:4px 0}.sub{color:var(--mut);font-size:13px}
+.badge{display:inline-block;background:var(--card2);border:1px solid var(--line);border-radius:999px;padding:2px 10px;font-size:12px;color:var(--cyan)}
+.crumbs{margin:14px 0 4px;font-size:15px}.crumbs a{color:var(--cyan);text-decoration:none}.crumbs span{color:var(--mut)}
+.bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:12px 0;max-width:1100px;margin-left:auto;margin-right:auto}
+.bar input[type=search]{flex:1 1 200px;background:var(--card);border:1px solid var(--line);color:var(--txt);border-radius:12px;padding:10px 12px;font-size:15px}
+.bar select{background:var(--card);border:1px solid var(--line);color:var(--txt);border-radius:12px;padding:10px;font-size:14px}
+.btn{background:linear-gradient(180deg,#2FD3FF,#0E9BD8);border:0;color:#03263B;font-weight:700;padding:10px 16px;border-radius:12px;cursor:pointer;font-size:14px}
+.btn.ghost{background:var(--card);color:var(--cyan);border:1px solid var(--line)}
+.btn.on{background:linear-gradient(180deg,#FFE45C,#F5C400);color:#3A2E00}
+.count{color:var(--mut);font-size:13px}
+main{max-width:1100px;margin:0 auto}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:14px}
+.card{background:linear-gradient(180deg,var(--card2),var(--card));border:1px solid var(--line);border-radius:16px;overflow:hidden;display:flex;flex-direction:column}
+.thumb{position:relative;aspect-ratio:4/3;background:#071A2E;display:flex;align-items:center;justify-content:center;cursor:pointer;overflow:hidden}
+.thumb img{width:100%;height:100%;object-fit:cover;display:block}
+.thumb svg{width:54px;height:54px;fill:var(--cyan);filter:drop-shadow(0 4px 8px rgba(0,0,0,.5))}
+.thumb.folder svg{fill:var(--lime)}
+.play{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;pointer-events:none}
+.play i{width:46px;height:46px;border-radius:50%;background:rgba(3,20,38,.72);border:2px solid var(--cyan);display:flex;align-items:center;justify-content:center}
+.play i::after{content:'';border-left:14px solid #fff;border-top:9px solid transparent;border-bottom:9px solid transparent;margin-left:4px}
+.dur{position:absolute;right:6px;bottom:6px;background:rgba(0,0,0,.75);color:#fff;font-size:11px;padding:2px 6px;border-radius:6px}
+.meta{padding:10px 12px 4px}.name{font-size:14px;font-weight:600;word-break:break-word;line-height:1.25}
+.info{color:var(--mut);font-size:12px;margin-top:3px}
+.acts{display:flex;gap:6px;padding:8px 12px 12px;margin-top:auto;flex-wrap:wrap}
+.acts a,.acts button{flex:1;text-align:center;text-decoration:none;font-size:13px;font-weight:700;padding:8px 6px;border-radius:10px;cursor:pointer}
+.acts .view{background:linear-gradient(180deg,#2FD3FF,#0E9BD8);color:#03263B;border:0}
+.acts .dl{background:transparent;color:var(--cyan);border:1px solid var(--line)}
+.acts .del{background:transparent;color:#FF7A7A;border:1px solid #7E2A2A;flex:0 0 auto}
+.list{display:flex;flex-direction:column;gap:8px}
+.list .card{flex-direction:row;align-items:stretch}
+.list .thumb{aspect-ratio:auto;width:104px;flex:0 0 104px}
+.list .thumb svg{width:38px;height:38px}
+.list .meta{flex:1}.list .acts{align-items:center}
+.empty{color:var(--mut);padding:30px 0;text-align:center}
+.up{background:var(--card);border:1px dashed var(--line);border-radius:16px;padding:16px;margin-top:20px}
+footer{max-width:1100px;margin:26px auto 0;color:var(--mut);font-size:12px;text-align:center}
+.modal{position:fixed;inset:0;background:rgba(2,8,18,.94);display:none;align-items:center;justify-content:center;flex-direction:column;z-index:50;padding:16px}
+.modal.open{display:flex}
+.modal img{max-width:96vw;max-height:78vh;border-radius:12px}
+.modal video{max-width:96vw;max-height:78vh;border-radius:12px;background:#000}
+.modal audio{width:min(520px,92vw)}
+.mtitle{margin:10px 0;font-size:15px;text-align:center;word-break:break-word}
+.mbar{display:flex;gap:8px;flex-wrap:wrap;justify-content:center}
+.mbar button,.mbar a{background:var(--card2);color:var(--txt);border:1px solid var(--line);border-radius:10px;padding:9px 14px;font-size:14px;cursor:pointer;text-decoration:none}
+@media (max-width:560px){.grid{grid-template-columns:repeat(auto-fill,minmax(132px,1fr))}body{padding:14px 10px 32px}}
+''';
+
+  String _exploreRootPage() {
+    final cards = StringBuffer();
+    for (final f in sharedFolders) {
+      cards.write('<div class="card"><div class="thumb folder" '
+          'onclick="location.href=\'/explore/${_folderToken(f)}\'">'
+          '${_kindIcon('folder')}</div>'
+          '<div class="meta"><div class="name">${_esc(_base(f))}</div>'
+          '<div class="info">Carpeta compartida</div></div>'
+          '<div class="acts"><a class="view" href="/explore/${_folderToken(f)}">Abrir</a></div></div>');
+    }
+    return '<!DOCTYPE html><html lang="es"><head><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width,initial-scale=1">'
+        '<title>MauriExplorerAr · Explorar</title><style>$_exploreCss</style></head><body>'
+        '<header><h1>Explorar ${_esc(_deviceName())}</h1>'
+        '<p class="sub">Creado por Mauricio Flores · '
+        '<span class="badge">${exploreWrite ? 'lectura y escritura' : 'solo lectura'}</span></p></header>'
+        '<main>${sharedFolders.isEmpty ? '<p class="empty">No hay carpetas compartidas todavía.</p>' : '<div class="grid">$cards</div>'}</main>'
+        '<footer>MauriExplorerAr · Creado por Mauricio Flores</footer>'
+        '</body></html>';
+  }
+
+  Future<String> _exploreDirPage(String token, String rel, String target) async {
+    final raw = <FileSystemEntity>[];
+    await for (final e in Directory(target).list(followLinks: false)) {
+      if (!_base(e.path).startsWith('.')) raw.add(e);
+    }
+    final rows = <Map<String, dynamic>>[];
+    for (final e in raw) {
+      final isDir = e is Directory;
+      var size = 0;
+      var modified = DateTime.fromMillisecondsSinceEpoch(0);
+      try {
+        final st = await e.stat();
+        size = st.size;
+        modified = st.modified;
+      } catch (_) {}
+      rows.add({
+        'name': _base(e.path),
+        'dir': isDir,
+        'size': size,
+        'modified': modified,
+        'kind': _kindFor(_base(e.path), isDir),
+      });
+    }
+    rows.sort((a, b) {
+      if (a['dir'] != b['dir']) return a['dir'] == true ? -1 : 1;
+      return '${a['name']}'.toLowerCase().compareTo('${b['name']}'.toLowerCase());
+    });
+    String hrefFor(String name) =>
+        '/explore/$token${rel.isEmpty ? '' : '/${rel.split('/').map(Uri.encodeComponent).join('/')}'}'
+        '/${Uri.encodeComponent(name)}';
+    // Migas de pan
+    final crumbs = StringBuffer('<a href="/explore">Carpetas compartidas</a>');
+    final rootName = _base(_folderFromToken(token) ?? target);
+    crumbs.write(' <span>›</span> ');
+    if (rel.isEmpty) {
+      crumbs.write('<span>${_esc(rootName)}</span>');
+    } else {
+      crumbs.write('<a href="/explore/$token">${_esc(rootName)}</a>');
+      final parts = rel.split('/');
+      for (var i = 0; i < parts.length; i++) {
+        crumbs.write(' <span>›</span> ');
+        if (i == parts.length - 1) {
+          crumbs.write('<span>${_esc(parts[i])}</span>');
+        } else {
+          final sub = parts.sublist(0, i + 1).map(Uri.encodeComponent).join('/');
+          crumbs.write('<a href="/explore/$token/$sub">${_esc(parts[i])}</a>');
+        }
+      }
+    }
+    final cards = StringBuffer();
+    for (final r in rows) {
+      final name = r['name'] as String;
+      final isDir = r['dir'] == true;
+      final kind = r['kind'] as String;
+      final href = hrefFor(name);
+      final size = r['size'] as int;
+      final modified = r['modified'] as DateTime;
+      final info = isDir
+          ? 'Carpeta · ${_fmtDate(modified)}'
+          : '${fmtSize(size)} · ${_fmtDate(modified)}';
+      final thumb = isDir
+          ? _kindIcon('folder')
+          : (_thumbKinds.contains(kind)
+              ? '<img loading="lazy" src="$href?thumb=1" alt="" '
+                  'onerror="this.outerHTML=window.__icon(\'$kind\')">'
+              : _kindIcon(kind));
+      final play = kind == 'video' ? '<span class="play"><i></i></span>' : '';
+      final dur = (kind == 'video' || kind == 'audio')
+          ? '<span class="dur" data-dur="$href"></span>'
+          : '';
+      final viewLabel = switch (kind) {
+        'folder' => 'Abrir',
+        'video' => 'Reproducir',
+        'audio' => 'Escuchar',
+        'image' => 'Ver',
+        'pdf' => 'Leer',
+        _ => 'Abrir',
+      };
+      cards.write('<div class="card" data-name="${_esc(name.toLowerCase())}" '
+          'data-size="$size" data-date="${modified.millisecondsSinceEpoch}" '
+          'data-kind="$kind" data-dir="${isDir ? 1 : 0}">'
+          '<div class="thumb${isDir ? ' folder' : ''}" data-open="$href" data-kind="$kind">$thumb$play$dur</div>'
+          '<div class="meta"><div class="name">${_esc(name)}</div>'
+          '<div class="info">$info</div></div>'
+          '<div class="acts">'
+          '<button class="view" data-open="$href" data-kind="$kind">$viewLabel</button>');
+      if (!isDir) {
+        cards.write('<a class="dl" href="$href">Descargar</a>');
+      }
+      if (exploreWrite && !(rel.isEmpty && isDir && false)) {
+        cards.write('<button class="del" data-del="$href" data-name="${_esc(name)}">Borrar</button>');
+      }
+      cards.write('</div></div>');
+    }
+    final up = exploreWrite
+        ? '<div class="up"><h3 style="margin:0 0 10px">Subir archivos aquí</h3>'
+            '<input type="file" id="f" multiple> '
+            '<button class="btn" id="upBtn">Subir</button><p id="s" class="sub"></p></div>'
+        : '';
+    return '<!DOCTYPE html><html lang="es"><head><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width,initial-scale=1">'
+        '<title>${_esc(_base(target))} · MauriExplorerAr</title>'
+        '<style>$_exploreCss</style>'
+        // __icon en el head: las miniaturas que fallen antes de que
+        // cargue el script principal también caen al icono de reserva.
+        '<script>window.__icon=function(k){var p={image:\'M4 5h16a1 1 0 011 1v12a1 1 0 01-1 1H4a1 1 0 01-1-1V6a1 1 0 011-1zm4 3a2 2 0 100 4 2 2 0 000-4zm-3 9l4.5-4.5 3 3L17 11l3 3v3z\',video:\'M4 5h16a1 1 0 011 1v12a1 1 0 01-1 1H4a1 1 0 01-1-1V6a1 1 0 011-1zm6 4v6l5-3z\',audio:\'M9 18V6l10-2v11.5a3.5 3.5 0 11-2-3.16V6.6L11 8v10.5A3.5 3.5 0 119 18z\',pdf:\'M6 2h8l5 5v13a2 2 0 01-2 2H6a2 2 0 01-2-2V4a2 2 0 012-2zm7 1v4h4z\',doc:\'M6 2h8l5 5v13a2 2 0 01-2 2H6a2 2 0 01-2-2V4a2 2 0 012-2zm7 1v4h4zM8 12h8v2H8zm0 4h8v2H8z\',apk:\'M7 4h10a2 2 0 012 2v12a2 2 0 01-2 2H7a2 2 0 01-2-2V6a2 2 0 012-2zm3 6v4h4v-4z\',file:\'M6 2h8l5 5v13a2 2 0 01-2 2H6a2 2 0 01-2-2V4a2 2 0 012-2zm7 1v4h4z\'};return \'<svg viewBox="0 0 24 24"><path d="\'+(p[k]||p.file)+\'"/></svg>\';};</script>'
+        '</head><body>'
+        '<header><h1>${_esc(_base(target))}</h1>'
+        '<p class="sub">${_esc(_deviceName())} · '
+        '<span class="badge">${exploreWrite ? 'lectura y escritura' : 'solo lectura'}</span></p>'
+        '<nav class="crumbs">$crumbs</nav></header>'
+        '<div class="bar">'
+        '<input type="search" id="q" placeholder="Buscar en esta carpeta…">'
+        '<select id="sort"><option value="name">Nombre</option>'
+        '<option value="date">Fecha</option><option value="size">Tamaño</option>'
+        '<option value="type">Tipo</option></select>'
+        '<button class="btn ghost" id="dirBtn" title="Cambiar sentido">↓</button>'
+        '<button class="btn ghost on" id="gridBtn">Cuadrícula</button>'
+        '<button class="btn ghost" id="listBtn">Lista</button>'
+        '<span class="count" id="count"></span></div>'
+        '<main><div class="grid" id="cards">$cards</div>'
+        '<p class="empty" id="empty" style="display:none">Nada que mostrar.</p>$up</main>'
+        '<div class="modal" id="modal"><div id="mbody"></div>'
+        '<div class="mtitle" id="mtitle"></div>'
+        '<div class="mbar"><button id="mprev">‹ Anterior</button>'
+        '<a id="mdl" href="#">Descargar</a>'
+        '<button id="mnext">Siguiente ›</button>'
+        '<button id="mclose">Cerrar</button></div></div>'
+        '<footer>MauriExplorerAr · Creado por Mauricio Flores</footer>'
+        '<script>${_exploreJs()}</script></body></html>';
+  }
+
+  String _exploreJs() => r'''
+window.__icon=function(k){var p={image:'M4 5h16a1 1 0 011 1v12a1 1 0 01-1 1H4a1 1 0 01-1-1V6a1 1 0 011-1zm4 3a2 2 0 100 4 2 2 0 000-4zm-3 9l4.5-4.5 3 3L17 11l3 3v3z',video:'M4 5h16a1 1 0 011 1v12a1 1 0 01-1 1H4a1 1 0 01-1-1V6a1 1 0 011-1zm6 4v6l5-3z',audio:'M9 18V6l10-2v11.5a3.5 3.5 0 11-2-3.16V6.6L11 8v10.5A3.5 3.5 0 119 18z',pdf:'M6 2h8l5 5v13a2 2 0 01-2 2H6a2 2 0 01-2-2V4a2 2 0 012-2zm7 1v4h4z',doc:'M6 2h8l5 5v13a2 2 0 01-2 2H6a2 2 0 01-2-2V4a2 2 0 012-2zm7 1v4h4zM8 12h8v2H8zm0 4h8v2H8z',apk:'M7 4h10a2 2 0 012 2v12a2 2 0 01-2 2H7a2 2 0 01-2-2V6a2 2 0 012-2zm3 6v4h4v-4z',file:'M6 2h8l5 5v13a2 2 0 01-2 2H6a2 2 0 01-2-2V4a2 2 0 012-2zm7 1v4h4z'};return '<svg viewBox="0 0 24 24"><path d="'+(p[k]||p.file)+'"/></svg>';};
+var cardsEl=document.getElementById('cards'),q=document.getElementById('q'),sort=document.getElementById('sort'),count=document.getElementById('count'),empty=document.getElementById('empty');
+var asc=true;
+function cards(){return Array.prototype.slice.call(cardsEl.querySelectorAll('.card'));}
+function refresh(){var t=q.value.trim().toLowerCase();var n=0;cards().forEach(function(c){var show=!t||c.dataset.name.indexOf(t)>=0;c.style.display=show?'':'none';if(show)n++;});count.textContent=n+' elemento(s)';empty.style.display=n?'none':'';}
+function applySort(){var k=sort.value;var list=cards();list.sort(function(a,b){var da=a.dataset.dir==='1',db=b.dataset.dir==='1';if(da!==db)return da?-1:1;var r=0;if(k==='name')r=a.dataset.name<b.dataset.name?-1:1;else if(k==='date')r=(+a.dataset.date)-(+b.dataset.date);else if(k==='size')r=(+a.dataset.size)-(+b.dataset.size);else r=a.dataset.kind<b.dataset.kind?-1:(a.dataset.kind>b.dataset.kind?1:(a.dataset.name<b.dataset.name?-1:1));return asc?r:-r;});list.forEach(function(c){cardsEl.appendChild(c);});}
+q.addEventListener('input',refresh);
+sort.addEventListener('change',function(){applySort();refresh();});
+document.getElementById('dirBtn').addEventListener('click',function(){asc=!asc;this.textContent=asc?'↓':'↑';applySort();});
+var gridBtn=document.getElementById('gridBtn'),listBtn=document.getElementById('listBtn');
+function setView(list){cardsEl.className=list?'list':'grid';gridBtn.classList.toggle('on',!list);listBtn.classList.toggle('on',list);try{localStorage.setItem('mauriView',list?'list':'grid');}catch(e){}}
+gridBtn.addEventListener('click',function(){setView(false);});
+listBtn.addEventListener('click',function(){setView(true);});
+try{if(localStorage.getItem('mauriView')==='list')setView(true);}catch(e){}
+function fmtDur(ms){if(!ms||ms<=0)return '';var s=Math.floor(ms/1000),h=Math.floor(s/3600),m=Math.floor(s%3600/60),ss=s%60;var mm=h>0?('0'+m).slice(-2):''+m;return (h>0?h+':':'')+mm+':'+('0'+ss).slice(-2);}
+var io=('IntersectionObserver' in window)?new IntersectionObserver(function(es){es.forEach(function(en){if(!en.isIntersecting)return;var el=en.target;io.unobserve(el);fetch(el.dataset.dur+'?info=1').then(function(r){return r.json();}).then(function(j){var d=fmtDur(j.dur);if(d)el.textContent=d;else el.remove();}).catch(function(){el.remove();});});},{rootMargin:'200px'}):null;
+document.querySelectorAll('[data-dur]').forEach(function(el){if(io)io.observe(el);else el.remove();});
+var modal=document.getElementById('modal'),mbody=document.getElementById('mbody'),mtitle=document.getElementById('mtitle'),mdl=document.getElementById('mdl');
+var images=[];var cur=-1;
+function nameOf(href){try{return decodeURIComponent(href.split('/').pop());}catch(e){return href;}}
+function openModal(html,title,href){mbody.innerHTML=html;mtitle.textContent=title;mdl.href=href;modal.classList.add('open');}
+function closeModal(){modal.classList.remove('open');mbody.innerHTML='';cur=-1;}
+function showImage(i){if(i<0||i>=images.length)return;cur=i;var href=images[i];openModal('<img src="'+href+'?view=1" alt="">',nameOf(href),href);}
+function openItem(href,kind){
+  if(kind==='folder'){location.href=href;return;}
+  if(kind==='image'){images=cards().filter(function(c){return c.dataset.kind==='image'&&c.style.display!=='none';}).map(function(c){return c.querySelector('[data-open]').dataset.open;});showImage(images.indexOf(href));return;}
+  if(kind==='video'){cur=-1;openModal('<video controls autoplay playsinline src="'+href+'?view=1"></video>',nameOf(href),href);return;}
+  if(kind==='audio'){cur=-1;openModal('<audio controls autoplay src="'+href+'?view=1"></audio>',nameOf(href),href);return;}
+  if(kind==='pdf'){window.open(href+'?view=1','_blank');return;}
+  location.href=href;
+}
+document.addEventListener('click',function(ev){
+  var del=ev.target.closest('[data-del]');
+  if(del){if(confirm('¿Borrar '+del.dataset.name+'?'))fetch(del.dataset.del+'?delete=1',{method:'POST'}).then(function(){location.reload();});return;}
+  var op=ev.target.closest('[data-open]');
+  if(op){openItem(op.dataset.open,op.dataset.kind);}
+});
+document.getElementById('mclose').addEventListener('click',closeModal);
+document.getElementById('mprev').addEventListener('click',function(){if(cur>0)showImage(cur-1);});
+document.getElementById('mnext').addEventListener('click',function(){if(cur>=0&&cur<images.length-1)showImage(cur+1);});
+modal.addEventListener('click',function(ev){if(ev.target===modal)closeModal();});
+document.addEventListener('keydown',function(ev){if(!modal.classList.contains('open'))return;if(ev.key==='Escape')closeModal();if(ev.key==='ArrowLeft'&&cur>0)showImage(cur-1);if(ev.key==='ArrowRight'&&cur>=0&&cur<images.length-1)showImage(cur+1);});
+var upBtn=document.getElementById('upBtn');
+if(upBtn){upBtn.addEventListener('click',async function(){var fs=document.getElementById('f').files;var s=document.getElementById('s');for(var i=0;i<fs.length;i++){s.textContent='Subiendo '+fs[i].name+'…';await fetch(location.pathname+'?upload='+encodeURIComponent(fs[i].name),{method:'POST',body:fs[i]});}location.reload();});}
+refresh();
+''';
 
   String _uploadPage() {
     final items = sharedFiles
@@ -4476,6 +4812,16 @@ class _InternetExploreState extends State<InternetExploreScreen> {
   String rel = '';
   List<Map<String, dynamic>> entries = [];
   bool remoteWrite = false;
+  // v2.0.20: miniaturas remotas pedidas al anfitrión bajo demanda.
+  final Map<String, Uint8List?> _thumbs = {};
+  final Map<String, int> _durs = {};
+  final Set<String> _thumbPending = {};
+
+  void _requestThumb(String key, String childRel) {
+    if (_thumbs.containsKey(key) || _thumbPending.contains(key)) return;
+    _thumbPending.add(key);
+    _send({'t': 'explore-thumb', 'root': rootIdx, 'rel': childRel});
+  }
   // Transferencia de archivo (descarga del invitado / subida si escritura)
   IOSink? _sink;
   String? _recvDestPath;
@@ -4754,8 +5100,14 @@ class _InternetExploreState extends State<InternetExploreScreen> {
         final name = _base(e.path);
         if (name.startsWith('.')) continue;
         var size = 0;
-        if (e is File) { try { size = await e.length(); } catch (_) {} }
-        out.add({'name': name, 'dir': e is Directory, 'size': size});
+        var modified = 0;
+        try {
+          final st = await e.stat();
+          size = st.size;
+          modified = st.modified.millisecondsSinceEpoch;
+        } catch (_) {}
+        out.add({'name': name, 'dir': e is Directory, 'size': size,
+          'modified': modified});
       }
     } catch (e) {
       _send({'t': 'explore-error', 'msg': '$e'});
@@ -4834,6 +5186,36 @@ class _InternetExploreState extends State<InternetExploreScreen> {
       case 'explore-error':
         _st('Error: ${msg['msg']}');
         break;
+      case 'explore-thumb': // anfitrión: miniatura + duración (v2.0.20)
+        if (!pinOk) return;
+        final tRoot = (msg['root'] as num?)?.toInt() ?? -1;
+        final tRel = '${msg['rel'] ?? ''}';
+        final tTarget = await _confinedReal(tRoot, tRel);
+        String? b64;
+        var dur = -1;
+        if (tTarget != null && await File(tTarget).exists()) {
+          try {
+            final bytes = await Native.thumbnail(tTarget);
+            if (bytes != null && bytes.isNotEmpty) b64 = base64Encode(bytes);
+          } catch (_) {}
+          try {
+            dur = await Native.mediaDuration(tTarget);
+          } catch (_) {}
+        }
+        _send({'t': 'explore-thumb-result', 'root': tRoot, 'rel': tRel,
+          'b64': b64, 'dur': dur});
+        break;
+      case 'explore-thumb-result':
+        final key = '${msg['root']}|${msg['rel']}';
+        _thumbPending.remove(key);
+        final b64 = msg['b64'] as String?;
+        _thumbs[key] = (b64 == null || b64.isEmpty)
+            ? null
+            : base64Decode(b64);
+        final d = (msg['dur'] as num?)?.toInt() ?? -1;
+        if (d > 0) _durs[key] = d;
+        if (mounted) setState(() {});
+        break;
       case 'explore-get':
         if (!pinOk) return;
         final target = await _confinedReal((msg['root'] as num?)?.toInt() ?? -1, '${msg['rel'] ?? ''}');
@@ -4901,6 +5283,68 @@ class _InternetExploreState extends State<InternetExploreScreen> {
         if (!widget.host) _send({'t': 'explore-list', 'root': rootIdx, 'rel': rel});
         break;
     }
+  }
+
+  String _guestKind(Map<String, dynamic> e) {
+    if (e['dir'] == true) return 'folder';
+    final name = '${e['name']}';
+    final ext = name.contains('.') ? name.split('.').last.toLowerCase() : '';
+    if (imageExts.contains(ext)) return 'image';
+    if (videoExts.contains(ext)) return 'video';
+    if (audioExts.contains(ext)) return 'audio';
+    if (ext == 'pdf') return 'pdf';
+    if (ext == 'apk') return 'apk';
+    if (const {'doc','docx','xls','xlsx','ppt','pptx','odt','ods','odp','epub'}.contains(ext)) return 'doc';
+    return 'file';
+  }
+
+  String _guestInfo(Map<String, dynamic> e) {
+    if (e['dir'] == true) return 'Carpeta';
+    final childRel = rel.isEmpty ? '${e['name']}' : '$rel/${e['name']}';
+    final dur = _durs['$rootIdx|$childRel'];
+    final size = fmtSize((e['size'] as num?)?.toInt() ?? 0);
+    return dur != null && dur > 0
+        ? '$size · ${LocalNode.instance._fmtDur(dur)}'
+        : size;
+  }
+
+  /// Miniatura remota (v2.0.20): pide al anfitrión la vista previa
+  /// del archivo para saber qué es antes de descargarlo.
+  Widget _guestThumb(Map<String, dynamic> e) {
+    final kind = _guestKind(e);
+    Widget fallback() => Icon(
+        kind == 'folder'
+            ? Icons.folder
+            : kind == 'video'
+                ? Icons.movie
+                : kind == 'image'
+                    ? Icons.image
+                    : kind == 'audio'
+                        ? Icons.music_note
+                        : kind == 'pdf'
+                            ? Icons.picture_as_pdf
+                            : Icons.insert_drive_file,
+        color: kind == 'folder' ? kFolder : kCyan,
+        size: 36);
+    if (kind == 'folder' || rootIdx < 0) return fallback();
+    final childRel = rel.isEmpty ? '${e['name']}' : '$rel/${e['name']}';
+    final key = '$rootIdx|$childRel';
+    if (LocalNode._thumbKinds.contains(kind)) _requestThumb(key, childRel);
+    final bytes = _thumbs[key];
+    if (bytes == null || bytes.isEmpty) return fallback();
+    return Stack(children: [
+      ClipRRect(
+        borderRadius: BorderRadius.circular(8),
+        child: Image.memory(bytes,
+            width: 52, height: 52, fit: BoxFit.cover,
+            errorBuilder: (_, __, ___) => fallback()),
+      ),
+      if (kind == 'video')
+        const Positioned(
+          right: 2, bottom: 2,
+          child: Icon(Icons.play_circle_fill, color: Colors.white, size: 16),
+        ),
+    ]);
   }
 
   void _guestOpen(Map<String, dynamic> e) {
@@ -4977,12 +5421,7 @@ class _InternetExploreState extends State<InternetExploreScreen> {
               child: FocusCard(
                 onTap: () => _guestOpen(e),
                 child: Row(children: [
-                  Icon(
-                      e['dir'] == true
-                          ? Icons.folder
-                          : Icons.insert_drive_file,
-                      color: e['dir'] == true ? kFolder : kCyan,
-                      size: 36),
+                  _guestThumb(e),
                   const SizedBox(width: 12),
                   Expanded(
                       child: Column(
@@ -4991,9 +5430,7 @@ class _InternetExploreState extends State<InternetExploreScreen> {
                         Text('${e['name']}',
                             maxLines: 1, overflow: TextOverflow.ellipsis),
                         Text(
-                            e['dir'] == true
-                                ? 'Carpeta'
-                                : fmtSize((e['size'] as num?)?.toInt() ?? 0),
+                            _guestInfo(e),
                             style: const TextStyle(
                                 color: Colors.white70, fontSize: 12)),
                       ])),

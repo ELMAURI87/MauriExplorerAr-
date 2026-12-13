@@ -437,3 +437,31 @@ versión encima de la anterior sin desinstalar y sin perder datos.
   reactivar con un toque; la notificación refleja el estado al
   volver. PIN, carpetas y lectura/escritura intactos.
 - Misma firma estable de siempre.
+
+## v2.0.20 (2026-12-13) — vista previa en el servidor explorable
+- Petición de Mauricio: la página del servidor explorable debe
+  mostrar vista previa (miniaturas) para saber qué vídeo o imagen
+  descarga antes de bajarlo, con aspecto profesional.
+- Página web rehecha como galería (LocalNode._exploreDirPage /
+  _exploreRootPage en network.dart): cuadrícula/lista conmutable
+  (guardado en el navegador), buscador, ordenación por nombre/
+  fecha/tamaño/tipo con sentido, migas de pan y contador. Cada
+  elemento: miniatura real (imagen reducida con EXIF, fotograma de
+  vídeo con duración y botón de reproducir, carátula de audio,
+  primera página de PDF, icono de APK, miniatura incrustada de
+  documentos) o icono SVG por tipo si no hay miniatura. Visor de
+  imágenes con anterior/siguiente y teclado, vídeo/audio en modal
+  con streaming por rangos (?view=1), PDF en el navegador,
+  descargar en cada elemento y subir/borrar si hay escritura.
+- Endpoints en el mismo confinamiento y PIN: ?thumb=1 (JPEG con
+  caché y ETag, Native.thumbnail con caché en disco; nativo gana
+  miniaturas de imagen y método mediaDuration), ?info=1 (JSON con
+  duración, pedida perezosamente al verse la tarjeta), ?view=1
+  (en línea con tipo correcto, Range/206, CSP sandbox + nosniff
+  para que un archivo compartido no ejecute scripts en el origen).
+- Explorar por internet (invitado en la app): el anfitrión responde
+  'explore-thumb' con la miniatura en base64 y la duración; el
+  invitado las pide bajo demanda y las muestra con insignia de
+  reproducción y duración junto al tamaño. La lista del anfitrión
+  incluye fecha de modificación.
+- Misma firma estable de siempre.
