@@ -20,6 +20,10 @@ void main() {
   PaintingBinding.instance.imageCache.maximumSize = 400;
   PaintingBinding.instance.imageCache.maximumSizeBytes = 96 << 20;
   runApp(const ProviderScope(child: MauriApp()));
+  // v2.0.19: si el servidor explorable quedó encendido, vuelve solo
+  // (también cuando el proceso resucita sin pantalla tras un corte
+  // del sistema o un reinicio del teléfono).
+  LocalNode.instance.restoreExplore();
 }
 
 class MauriApp extends StatelessWidget {

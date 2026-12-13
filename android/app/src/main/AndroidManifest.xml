@@ -15,9 +15,10 @@
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"/>
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
     <uses-permission android:name="android.permission.WAKE_LOCK"/>
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
     <uses-feature android:name="android.software.leanback" android:required="false"/>
     <uses-feature android:name="android.hardware.touchscreen" android:required="false"/>
-    <application android:label="MauriExplorerAr" android:name="${applicationName}"
+    <application android:label="MauriExplorerAr" android:name=".MauriApplication"
         android:icon="@mipmap/ic_launcher" android:banner="@drawable/banner"
         android:requestLegacyExternalStorage="true" android:usesCleartextTraffic="true">
         <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTop"
@@ -44,6 +45,19 @@
         </activity>
         <service android:name=".KeepAliveService" android:exported="false"
             android:foregroundServiceType="dataSync"/>
+        <!-- v2.0.19: si el servidor explorable quedó encendido, vuelve
+             solo tras reiniciar el teléfono o actualizar la app. -->
+        <receiver android:name=".BootReceiver" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED"/>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>
+            </intent-filter>
+        </receiver>
+        <receiver android:name=".ServerRestartReceiver" android:exported="false">
+            <intent-filter>
+                <action android:name="com.mauridev.mauriexplorer.SERVER_RESTART"/>
+            </intent-filter>
+        </receiver>
         <provider android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider" android:exported="false"
             android:grantUriPermissions="true">

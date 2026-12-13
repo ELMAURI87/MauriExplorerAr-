@@ -45,6 +45,35 @@ class KeepAlive {
     } catch (_) {}
   }
 
+  /// v2.0.19: empuja el estado del servidor explorable a la
+  /// notificación persistente (dirección, carpetas, conexiones).
+  static Future<void> updateServerNotification(
+      String title, String text) async {
+    try {
+      await _ch.invokeMethod('updateServerNotification',
+          {'title': title, 'text': text});
+    } catch (_) {}
+  }
+
+  /// v2.0.19: guarda el interruptor del servidor explorable en el
+  /// lado nativo, para que el servicio y el receptor de arranque
+  /// sepan si debe seguir vivo tras cerrar la app o reiniciar.
+  static Future<void> setExploreSwitch(bool on) async {
+    try {
+      await _ch.invokeMethod('setExploreSwitch', {'on': on});
+    } catch (_) {}
+  }
+
+  /// Interruptor guardado en el lado nativo (lo apaga también el
+  /// botón Detener de la notificación).
+  static Future<bool> exploreSwitchOn() async {
+    try {
+      return await _ch.invokeMethod<bool>('exploreSwitchOn') ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
   /// ¿Android deja a la app sin optimización de batería?
   static Future<bool> batteryExempt() async {
     try {

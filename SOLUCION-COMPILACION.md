@@ -396,3 +396,44 @@ versión encima de la anterior sin desinstalar y sin perder datos.
   directamente, la tarjeta pide la concesión SAF del sistema
   (createOpenDocumentTreeIntent, permiso persistente).
 - Misma firma estable de siempre.
+
+## v2.0.19 (2026-12-13) — servidor explorable persistente
+- Petición de Mauricio (confirmó v2.0.18 excelente: menú ⋮ y USB
+  OTG funcionan): con el interruptor del servidor explorable
+  encendido, el servidor se mantiene activo siempre aunque cierre
+  la app, mostrando un icono de actividad en segundo plano.
+- Causa de que antes muriera al cerrar: el motor Flutter lo creaba
+  la actividad y al deslizar fuera de recientes se destruían
+  actividad y motor (LocalNode vive en Dart); el servicio en primer
+  plano de v2.0.5 mantenía el proceso pero sin motor no había
+  servidor. Corrección: motor en caché creado en MauriApplication
+  (FlutterEngineCache, entrypoint ejecutado en la Application),
+  MainActivity fina con provideFlutterEngine +
+  shouldDestroyEngineWithHost=false, y canales nativos movidos a
+  NativeBridge (registrados desde la Application, funcionan sin
+  pantalla; las operaciones de actividad usan referencia débil).
+- KeepAliveService rehecho: START_STICKY, onTaskRemoved no detiene
+  nada, notificación persistente con estado vivo (dirección,
+  carpetas, conexiones en curso, código de internet) y acciones
+  Detener (canal mauriexplorer/server_control -> Dart apaga el
+  servidor y guarda el interruptor) y Abrir la app. Solo se detiene
+  con el interruptor o con Detener.
+- Interruptor persistente: exploreConfig.on en el store y espejo
+  nativo en SharedPreferences server_state. Al arrancar el proceso
+  (abrir la app, resucitar tras un corte o reiniciar el teléfono)
+  LocalNode.restoreExplore rearranca el servidor si quedó
+  encendido, sin duplicar (start idempotente) y con aviso
+  «reactivado automáticamente» en la pantalla. Vigilancia cada
+  10 s del interruptor nativo por si Detener no llegó por el canal.
+- Rearranque tras reinicio: BootReceiver (BOOT_COMPLETED +
+  MY_PACKAGE_REPLACED, permiso RECEIVE_BOOT_COMPLETED) arranca el
+  servicio si el interruptor quedó encendido; si Android lo
+  impide, notificación para reactivarlo con un toque y la app lo
+  reactiva al abrirse.
+- Android 15: los servicios dataSync tienen límite de unas 6 h al
+  día. Service.onTimeout sale de primer plano como exige el
+  sistema, programa rearranque con alarma reloj a los 2 min
+  (ServerRestartReceiver) y deja notificación «en pausa» para
+  reactivar con un toque; la notificación refleja el estado al
+  volver. PIN, carpetas y lectura/escritura intactos.
+- Misma firma estable de siempre.

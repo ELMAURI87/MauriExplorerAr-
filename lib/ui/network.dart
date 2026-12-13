@@ -472,6 +472,15 @@ class LocalNode {
   bool exploreEnabled = false;
   bool uploadEnabled = false;
   bool downloadEnabled = false;
+  // v2.0.19: servidor persistente. El interruptor se guarda; al
+  // arrancar (app abierta, proceso resucitado o teléfono reiniciado)
+  // el servidor vuelve solo si quedó encendido.
+  bool _persistedOn = false;
+  bool reactivated = false; // volvió solo tras un corte del sistema
+  int activeExploreRequests = 0; // conexiones explorando ahora
+  String internetCode = ''; // código de sala por internet, si hay
+  Timer? _switchWatch;
+  DateTime _lastNotifPush = DateTime.fromMillisecondsSinceEpoch(0);
   bool _configLoaded = false;
   Future<void>? _starting;
   String? discoveryError;
@@ -488,6 +497,7 @@ class LocalNode {
           ..addAll(((cfg['folders'] as List?) ?? []).map((e) => '$e'));
         exploreWrite = cfg['write'] == true;
         explorePin = '${cfg['pin'] ?? ''}';
+        _persistedOn = cfg['on'] == true;
       }
     } catch (_) {}
   }
@@ -499,14 +509,23 @@ class LocalNode {
         'folders': sharedFolders,
         'write': exploreWrite,
         'pin': explorePin,
+        'on': exploreEnabled,
       };
       await Store.save(s);
     } catch (_) {}
+    _pushNotification();
   }
 
   Future<void> setService(
       {bool? explore, bool? upload, bool? download}) async {
-    if (explore != null) exploreEnabled = explore;
+    if (explore != null) {
+      exploreEnabled = explore;
+      _persistedOn = explore;
+      // v2.0.19: el interruptor se conserva entre cierres y el lado
+      // nativo lo conoce (servicio, arranque, botón Detener).
+      await saveExploreConfig();
+      await KeepAlive.setExploreSwitch(explore);
+    }
     if (upload != null) uploadEnabled = upload;
     if (download != null) downloadEnabled = download;
     if (exploreEnabled || uploadEnabled || downloadEnabled) {
@@ -514,7 +533,75 @@ class LocalNode {
     } else {
       await stop();
     }
+    _pushNotification(force: true);
     _notify();
+  }
+
+  /// v2.0.19: al arrancar el proceso (abrir la app, resucitar tras
+  /// un corte o reiniciar el teléfono), si el interruptor quedó
+  /// encendido el servidor vuelve solo, sin duplicar: start() ya es
+  /// idempotente si el servidor sigue vivo en el motor en caché.
+  Future<void> restoreExplore() async {
+    _registerServerControl();
+    await _loadConfig();
+    // El lado nativo manda si el usuario detuvo desde la notificación.
+    final nativeOn = await KeepAlive.exploreSwitchOn();
+    if (_persistedOn && !nativeOn) {
+      // Detenido desde la notificación con el proceso muerto.
+      _persistedOn = false;
+      exploreEnabled = false;
+      await saveExploreConfig();
+    }
+    if (_persistedOn && !exploreEnabled) {
+      reactivated = true;
+      await setService(explore: true);
+    }
+    _switchWatch?.cancel();
+    _switchWatch = Timer.periodic(const Duration(seconds: 10), (_) async {
+      if (!exploreEnabled) return;
+      // Red de seguridad: si el botón Detener apagó el interruptor
+      // nativo y el canal no llegó, el servidor se apaga aquí.
+      if (!await KeepAlive.exploreSwitchOn()) {
+        await setService(explore: false);
+      }
+    });
+  }
+
+  void _registerServerControl() {
+    const ch = MethodChannel('mauriexplorer/server_control');
+    ch.setMethodCallHandler((call) async {
+      switch (call.method) {
+        case 'stopExplore':
+          await setService(explore: false);
+          return true;
+        case 'startExplore':
+          await setService(explore: true);
+          return true;
+      }
+      return null;
+    });
+  }
+
+  /// Estado vivo para la notificación persistente: dirección,
+  /// carpetas compartidas y conexiones en curso.
+  void _pushNotification({bool force = false}) {
+    if (!exploreEnabled) return;
+    final now = DateTime.now();
+    if (!force && now.difference(_lastNotifPush).inMilliseconds < 800) {
+      return;
+    }
+    _lastNotifPush = now;
+    final parts = <String>[
+      if (running) exploreUrl else 'arrancando…',
+      '${sharedFolders.length} carpeta(s) compartida(s)',
+      activeExploreRequests == 1
+          ? '1 conexión ahora'
+          : '$activeExploreRequests conexiones ahora',
+      if (internetCode.isNotEmpty) 'código internet: $internetCode',
+      exploreWrite ? 'lectura y escritura' : 'solo lectura',
+    ];
+    KeepAlive.updateServerNotification(
+        'Servidor explorable activo', parts.join(' · '));
   }
   String get exploreUrl => '${url}explore';
   final ValueNotifier<int> tick = ValueNotifier(0);
@@ -569,6 +656,7 @@ class LocalNode {
         Timer.periodic(const Duration(seconds: 3), (_) => _announce());
     // v2.0.5: servicio en primer plano para que Android no mate el servidor.
     await KeepAlive.acquire('local');
+    _pushNotification(force: true);
     _notify();
   }
 
@@ -633,6 +721,28 @@ class LocalNode {
   }
 
   Future<void> _handle(HttpRequest req) async {
+    // v2.0.19: conexiones explorando en curso, visibles en la
+    // notificación persistente y en la pantalla del servidor.
+    final isExplore = req.uri.path == '/explore' ||
+        req.uri.path.startsWith('/explore/');
+    if (isExplore) {
+      activeExploreRequests++;
+      _pushNotification();
+      _notify();
+    }
+    try {
+      await _handleInner(req);
+    } finally {
+      if (isExplore) {
+        activeExploreRequests =
+            activeExploreRequests > 0 ? activeExploreRequests - 1 : 0;
+        _pushNotification();
+        _notify();
+      }
+    }
+  }
+
+  Future<void> _handleInner(HttpRequest req) async {
     try {
       final path = req.uri.path;
       if (req.method == 'GET' && path == '/') {
@@ -2567,8 +2677,18 @@ class _ExploreServerState extends State<ExploreServerScreen> {
         const Text(
             'Desde el navegador de otro dispositivo en tu misma WiFi se '
             'podrán explorar solo las carpetas que compartas aquí. '
-            'Apágalo cuando no lo uses.',
+            'Con el interruptor encendido se mantiene activo aunque '
+            'cierres la app, con su icono en la barra de notificaciones; '
+            'se detiene solo al apagarlo aquí o con «Detener» en la '
+            'notificación.',
             style: TextStyle(color: Colors.white70)),
+        if (node.reactivated && node.running) ...[
+          const SizedBox(height: 12),
+          const Text(
+              'El servidor se reactivó automáticamente (el sistema lo '
+              'había detenido o el teléfono se reinició).',
+              style: TextStyle(color: Colors.amber, fontWeight: FontWeight.w700)),
+        ],
         if (node.lastError != null) ...[
           const SizedBox(height: 12),
           Text(node.lastError!,
@@ -2585,14 +2705,23 @@ class _ExploreServerState extends State<ExploreServerScreen> {
               const Expanded(child: Text('Servidor explorable',
                   style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold))),
               Switch(
-                value: node.exploreEnabled && node.running,
+                value: node.exploreEnabled,
                 onChanged: (v) async {
                   await node.setService(explore: v);
                   _refresh();
                 },
               ),
             ]),
+            if (node.exploreEnabled && !node.running)
+              const Text('Activado: arrancando el servidor…',
+                  style: TextStyle(color: Colors.white70)),
             if (node.running) ...[
+              Text(
+                  node.activeExploreRequests == 1
+                      ? 'Activo en segundo plano · 1 conexión ahora'
+                      : 'Activo en segundo plano · ${node.activeExploreRequests} conexiones ahora',
+                  style: const TextStyle(color: kFolder, fontWeight: FontWeight.w700)),
+              const SizedBox(height: 6),
               SelectableText('Dirección: ${node.exploreUrl}',
                   style: const TextStyle(color: kCyan, fontWeight: FontWeight.w700)),
               const SizedBox(height: 10),
@@ -4441,6 +4570,12 @@ class _InternetExploreState extends State<InternetExploreScreen> {
     connected = false;
     pinOk = false;
     setState(() => code = room);
+    if (widget.host) {
+      // v2.0.19: el código también se ve en la notificación del
+      // servidor persistente.
+      LocalNode.instance.internetCode = room;
+      LocalNode.instance._pushNotification(force: true);
+    }
     _st(widget.host
         ? 'Sala $room creada. Comparte el código o el QR; esperando al otro dispositivo…'
         : 'Entrando en la sala $room…');
