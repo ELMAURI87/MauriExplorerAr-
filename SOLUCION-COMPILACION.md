@@ -465,3 +465,15 @@ versión encima de la anterior sin desinstalar y sin perder datos.
   reproducción y duración junto al tamaño. La lista del anfitrión
   incluye fecha de modificación.
 - Misma firma estable de siempre.
+
+## v2.0.21 (2026-12-13) — rotación automática de rutas por internet
+- Mauricio reportó el mismo bloqueo de operadora en MauriExplorerAr
+  (Red > PasaArchivos por internet y el modo internet del servidor
+  explorable usan el mismo Worker de PasaArchivos).
+- Clase PasaRoutes en network.dart: cinco rutas (pasa-archivos,
+  mauri-archivos, pasaarchivos-mauri, mauri-pasaarchivos y
+  workers.dev) con sonda /api/health y timeouts de 4 s; al crear
+  sala, entrar y pedir /api/ice se prueba en orden (última ruta
+  buena recordada en Store pasaRoute primero) y el WebSocket rota
+  si no abre. Pantallas muestran «Ruta: …»; el QR/enlace usa la
+  ruta que respondió. Misma firma estable de siempre.

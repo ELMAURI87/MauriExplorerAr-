@@ -34,6 +34,111 @@ const int kFtpPort = 48125;
 const String kDefaultWorkerUrl =
     'https://pasa-archivos.mauricio-pasaarchivos.workers.dev';
 
+/// v2.0.21 — rotación automática de rutas de señalización.
+/// Las operadoras españolas bloquean por IP rangos de Cloudflare
+/// en ventana de partido (2026-12-13): si una ruta no responde
+/// en 4 s, se prueba la siguiente sola. Cada espejo Pages sirve
+/// la web de PasaArchivos con proxy de la API al mismo Worker y
+/// resuelve a IPs distintas; la sala es la misma entre por
+/// donde entre.
+class PasaRoutes {
+  static const routes = <(String, String)>[
+    ('pasa-archivos', 'https://pasa-archivos.pages.dev'),
+    ('mauri-archivos', 'https://mauri-archivos.pages.dev'),
+    ('pasaarchivos-mauri', 'https://pasaarchivos-mauri.pages.dev'),
+    ('mauri-pasaarchivos', 'https://mauri-pasaarchivos.pages.dev'),
+    ('workers.dev', kDefaultWorkerUrl),
+  ];
+
+  static String labelFor(String base) {
+    for (final r in routes) {
+      if (r.$2 == base) return r.$1;
+    }
+    final host = Uri.tryParse(base)?.host ?? base;
+    return host.split('.').first;
+  }
+
+  /// Orden de intento: servidor personalizado (si Mauricio
+  /// escribió uno distinto), última ruta buena recordada y las
+  /// rutas conocidas en orden. Sin repetidas.
+  static Future<List<String>> candidates(String preferred) async {
+    final out = <String>[];
+    void add(String? b) {
+      if (b == null) return;
+      var v = b.trim();
+      while (v.endsWith('/')) {
+        v = v.substring(0, v.length - 1);
+      }
+      if (v.isNotEmpty && !out.contains(v)) out.add(v);
+    }
+
+    if (!routes.any((r) => r.$2 == preferred)) add(preferred);
+    try {
+      final s = await Store.load();
+      add(s['pasaRoute'] as String?);
+    } catch (_) {}
+    for (final r in routes) {
+      add(r.$2);
+    }
+    return out;
+  }
+
+  static Future<void> remember(String base) async {
+    try {
+      await Store.update((s) => s['pasaRoute'] = base);
+    } catch (_) {}
+  }
+
+  /// ¿Responde esta ruta? GET /api/health con timeout corto.
+  static Future<bool> probe(String base) async {
+    final client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 4);
+    try {
+      final req = await client
+          .getUrl(Uri.parse('$base/api/health'))
+          .timeout(const Duration(seconds: 4));
+      final resp = await req.close().timeout(const Duration(seconds: 4));
+      await resp.drain<void>();
+      return resp.statusCode == HttpStatus.ok;
+    } catch (_) {
+      return false;
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  static Future<Map<String, dynamic>> httpJson(
+      String base, String method, String path) async {
+    final client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 4);
+    try {
+      final uri = Uri.parse('$base$path');
+      final req = method == 'POST'
+          ? await client.postUrl(uri).timeout(const Duration(seconds: 4))
+          : await client.getUrl(uri).timeout(const Duration(seconds: 4));
+      final resp = await req.close().timeout(const Duration(seconds: 4));
+      final body =
+          await resp.transform(utf8.decoder).join().timeout(const Duration(seconds: 4));
+      if (resp.statusCode != HttpStatus.ok) {
+        throw Exception('HTTP ${resp.statusCode}');
+      }
+      return jsonDecode(body) as Map<String, dynamic>;
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  /// Primera ruta viva según la sonda; null si ninguna responde.
+  static Future<String?> pickLive(String preferred,
+      {void Function(String skipped)? onSkip}) async {
+    for (final base in await candidates(preferred)) {
+      if (await probe(base)) return base;
+      onSkip?.call(base);
+    }
+    return null;
+  }
+}
+
 String _base(String p) =>
     p.split('/').where((e) => e.isNotEmpty).lastOrNull ?? p;
 
@@ -2134,6 +2239,8 @@ class InternetPasaScreen extends StatefulWidget {
 
 class _InternetPasaState extends State<InternetPasaScreen> {
   String workerUrl = kDefaultWorkerUrl;
+  // v2.0.21: ruta de señalización en uso («mauri-archivos»…).
+  String routeLabel = '';
   String? code;
   String status = 'Crea una sala o únete con un código.';
   bool connected = false;
@@ -2246,21 +2353,29 @@ class _InternetPasaState extends State<InternetPasaScreen> {
     }
   }
 
+  /// v2.0.21: petición con rotación de rutas (timeouts cortos);
+  /// la ruta que responde queda en uso y recordada.
   Future<Map<String, dynamic>> _httpJson(String method, String path) async {
-    final client = HttpClient();
-    try {
-      final req = method == 'POST'
-          ? await client.postUrl(Uri.parse('$workerUrl$path'))
-          : await client.getUrl(Uri.parse('$workerUrl$path'));
-      final resp = await req.close();
-      final body = await resp.transform(utf8.decoder).join();
-      if (resp.statusCode != HttpStatus.ok) {
-        throw Exception('HTTP ${resp.statusCode}: $body');
+    Object? lastErr;
+    final cands = await PasaRoutes.candidates(workerUrl);
+    for (var i = 0; i < cands.length; i++) {
+      final base = cands[i];
+      try {
+        if (i > 0) {
+          _setStatus('La ruta anterior no responde; probando '
+              '${PasaRoutes.labelFor(base)}…');
+        }
+        final res = await PasaRoutes.httpJson(base, method, path);
+        workerUrl = base;
+        routeLabel = PasaRoutes.labelFor(base);
+        await PasaRoutes.remember(base);
+        if (mounted) setState(() {});
+        return res;
+      } catch (e) {
+        lastErr = e;
       }
-      return jsonDecode(body) as Map<String, dynamic>;
-    } finally {
-      client.close(force: true);
     }
+    throw lastErr ?? Exception('sin respuesta del servidor');
   }
 
   Future<void> _createRoom() async {
@@ -2290,11 +2405,39 @@ class _InternetPasaState extends State<InternetPasaScreen> {
     _setStatus('Entrando en la sala $roomCode…');
     try {
       await _closePeer();
-      final wsBase = workerUrl
-          .replaceFirst('https://', 'wss://')
-          .replaceFirst('http://', 'ws://');
-      _ws = await WebSocket.connect(
-          '$wsBase/api/rooms/$roomCode/ws?cid=${_randomId()}');
+      // v2.0.21: elegir la primera ruta viva y, si el WebSocket
+      // no abre, rotar por las demás rutas.
+      final tried = <String>{};
+      WebSocket? sock;
+      Object? lastErr;
+      final cands = await PasaRoutes.candidates(workerUrl);
+      for (final base in cands) {
+        if (!mounted) return;
+        tried.add(base);
+        if (!await PasaRoutes.probe(base)) {
+          _setStatus('Ruta ${PasaRoutes.labelFor(base)} sin respuesta; '
+              'probando la siguiente…');
+          continue;
+        }
+        try {
+          final wsBase = base
+              .replaceFirst('https://', 'wss://')
+              .replaceFirst('http://', 'ws://');
+          sock = await WebSocket.connect(
+                  '$wsBase/api/rooms/$roomCode/ws?cid=${_randomId()}')
+              .timeout(const Duration(seconds: 6));
+          workerUrl = base;
+          routeLabel = PasaRoutes.labelFor(base);
+          await PasaRoutes.remember(base);
+          break;
+        } catch (e) {
+          lastErr = e;
+        }
+      }
+      if (sock == null) {
+        throw lastErr ?? Exception('ninguna ruta respondió');
+      }
+      _ws = sock;
       _ws!.listen(_onSignal,
           onError: (Object e) => _setStatus('Señalización: $e'),
           onDone: () {
@@ -2771,6 +2914,15 @@ class _InternetPasaState extends State<InternetPasaScreen> {
             Text('Servidor: $workerUrl',
                 textAlign: TextAlign.center,
                 style: const TextStyle(color: Colors.white54, fontSize: 12)),
+            if (routeLabel.isNotEmpty)
+              Text('Ruta: $routeLabel',
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                      color: kCyan, fontSize: 13, fontWeight: FontWeight.w700)),
+            const Text(
+                'Si tu operadora bloquea una ruta, la app cambia sola a otra.',
+                textAlign: TextAlign.center,
+                style: TextStyle(color: Colors.white54, fontSize: 12)),
             if (code != null) ...[
               const SizedBox(height: 14),
               Text(code!,
@@ -4794,6 +4946,8 @@ class InternetExploreScreen extends StatefulWidget {
 class _InternetExploreState extends State<InternetExploreScreen> {
   final node = LocalNode.instance;
   String workerUrl = kDefaultWorkerUrl;
+  // v2.0.21: ruta de señalización en uso («mauri-archivos»…).
+  String routeLabel = '';
   String? code;
   String status = 'Sin conectar.';
   String route = '';
@@ -4875,19 +5029,29 @@ class _InternetExploreState extends State<InternetExploreScreen> {
 
   void _st(String s) { if (mounted) setState(() => status = s); }
 
+  /// v2.0.21: petición con rotación de rutas (timeouts cortos);
+  /// la ruta que responde queda en uso y recordada.
   Future<Map<String, dynamic>> _httpJson(String method, String path) async {
-    final client = HttpClient();
-    try {
-      final req = method == 'POST'
-          ? await client.postUrl(Uri.parse('$workerUrl$path'))
-          : await client.getUrl(Uri.parse('$workerUrl$path'));
-      final resp = await req.close();
-      final body = await resp.transform(utf8.decoder).join();
-      if (resp.statusCode != HttpStatus.ok) throw Exception('HTTP ${resp.statusCode}');
-      return jsonDecode(body) as Map<String, dynamic>;
-    } finally {
-      client.close(force: true);
+    Object? lastErr;
+    final cands = await PasaRoutes.candidates(workerUrl);
+    for (var i = 0; i < cands.length; i++) {
+      final base = cands[i];
+      try {
+        if (i > 0) {
+          _st('La ruta anterior no responde; probando '
+              '${PasaRoutes.labelFor(base)}…');
+        }
+        final res = await PasaRoutes.httpJson(base, method, path);
+        workerUrl = base;
+        routeLabel = PasaRoutes.labelFor(base);
+        await PasaRoutes.remember(base);
+        if (mounted) setState(() {});
+        return res;
+      } catch (e) {
+        lastErr = e;
+      }
     }
+    throw lastErr ?? Exception('sin respuesta del servidor');
   }
 
   Future<void> _createRoom() async {
@@ -4926,8 +5090,31 @@ class _InternetExploreState extends State<InternetExploreScreen> {
         ? 'Sala $room creada. Comparte el código o el QR; esperando al otro dispositivo…'
         : 'Entrando en la sala $room…');
     try {
-      final wsBase = workerUrl.replaceFirst('https://', 'wss://').replaceFirst('http://', 'ws://');
-      _ws = await WebSocket.connect('$wsBase/api/rooms/$room/ws?cid=${_randomId()}');
+      // v2.0.21: primera ruta viva; si el WebSocket no abre,
+      // rotar por las demás rutas.
+      WebSocket? sock;
+      Object? lastErr;
+      for (final base in await PasaRoutes.candidates(workerUrl)) {
+        if (!mounted) return;
+        if (!await PasaRoutes.probe(base)) {
+          _st('Ruta ${PasaRoutes.labelFor(base)} sin respuesta; '
+              'probando la siguiente…');
+          continue;
+        }
+        try {
+          final wsBase = base.replaceFirst('https://', 'wss://').replaceFirst('http://', 'ws://');
+          sock = await WebSocket.connect('$wsBase/api/rooms/$room/ws?cid=${_randomId()}')
+              .timeout(const Duration(seconds: 6));
+          workerUrl = base;
+          routeLabel = PasaRoutes.labelFor(base);
+          await PasaRoutes.remember(base);
+          break;
+        } catch (e) {
+          lastErr = e;
+        }
+      }
+      if (sock == null) throw lastErr ?? Exception('ninguna ruta respondió');
+      _ws = sock;
       _ws!.listen(_onSignal, onError: (Object e) => _st('Señalización: $e'));
       _ping = Timer.periodic(const Duration(seconds: 25), (_) {
         try { _ws?.add(jsonEncode({'type': 'ping'})); } catch (_) {}
@@ -5368,6 +5555,11 @@ class _InternetExploreState extends State<InternetExploreScreen> {
       appBar: AppBar(title: Text(widget.host ? 'Compartir por internet' : 'Explorar por internet')),
       body: ListView(padding: const EdgeInsets.all(16), children: [
         Text(status, style: const TextStyle(fontWeight: FontWeight.w700)),
+        if (routeLabel.isNotEmpty)
+          Text('Ruta: $routeLabel',
+              style: const TextStyle(color: kCyan, fontWeight: FontWeight.w700)),
+        const Text('Si tu operadora bloquea una ruta, la app cambia sola a otra.',
+            style: TextStyle(color: Colors.white54, fontSize: 12)),
         if (route.isNotEmpty) Text(route, style: const TextStyle(color: kCyan)),
         const SizedBox(height: 12),
         if (widget.host) ...[
