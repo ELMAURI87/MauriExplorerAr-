@@ -21,6 +21,7 @@ import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
 import android.content.BroadcastReceiver
 import android.content.IntentFilter
+import android.net.wifi.WifiManager
 import android.os.storage.StorageManager
 import android.os.storage.StorageVolume
 import java.io.File
@@ -54,6 +55,7 @@ object NativeBridge {
   var currentIntent: Intent? = null
   /// Canal servicio -> Dart para detener el servidor desde la notificación.
   var serverControl: MethodChannel? = null
+  private var multicastLock: WifiManager.MulticastLock? = null
 
   fun attachActivity(a: Activity) { activityRef = WeakReference(a) }
   fun detachActivity(a: Activity) {
@@ -288,6 +290,29 @@ object NativeBridge {
         }
         "stopKeepAlive" -> {
           KeepAliveService.stop(appContext)
+          result.success(null)
+        }
+        // v2.0.24: MulticastLock para que Android no filtre el
+        // broadcast de descubrimiento de la red local con la
+        // pantalla apagada o la app en segundo plano.
+        "acquireMulticastLock" -> {
+          try {
+            if (multicastLock == null) {
+              val wm = appContext.getSystemService(Context.WIFI_SERVICE)
+                as WifiManager
+              multicastLock = wm.createMulticastLock("mauriexplorer-discovery")
+                .apply { setReferenceCounted(false) }
+            }
+            if (multicastLock?.isHeld != true) multicastLock?.acquire()
+            result.success(true)
+          } catch (e: Exception) {
+            result.success(false)
+          }
+        }
+        "releaseMulticastLock" -> {
+          try {
+            if (multicastLock?.isHeld == true) multicastLock?.release()
+          } catch (e: Exception) {}
           result.success(null)
         }
         "isIgnoringBatteryOptimizations" -> {

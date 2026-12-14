@@ -74,6 +74,21 @@ class KeepAlive {
     }
   }
 
+  /// v2.0.24: MulticastLock nativo mientras el descubrimiento de
+  /// la red local está activo (Android filtra broadcast/multicast
+  /// en reposo sin él en muchos dispositivos).
+  static Future<void> acquireMulticastLock() async {
+    try {
+      await _ch.invokeMethod('acquireMulticastLock');
+    } catch (_) {}
+  }
+
+  static Future<void> releaseMulticastLock() async {
+    try {
+      await _ch.invokeMethod('releaseMulticastLock');
+    } catch (_) {}
+  }
+
   /// ¿Android deja a la app sin optimización de batería?
   static Future<bool> batteryExempt() async {
     try {

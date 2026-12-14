@@ -350,26 +350,148 @@ class CopyShareButtons extends StatelessWidget {
   }
 }
 
-Future<String?> localIp() async {
+/// v2.0.24 — selección de interfaz LAN para la red local.
+///
+/// Causa raíz del fallo «Red local no envía nada» (captura de
+/// Mauricio, 2026-12-14 08:36): localIp() devolvía la primera IP
+/// privada en orden de enumeración, y un 10.x de datos móviles
+/// (CGNAT, p. ej. 10.41.202.177 con 5G activo) ganaba a la IP WiFi
+/// 192.168.x. La app anunciaba esa IP inalcanzable desde la LAN,
+/// el QR apuntaba a ella y el broadcast de descubrimiento salía
+/// por la ruta por defecto (datos móviles), así que no aparecía
+/// ningún dispositivo cercano.
+///
+/// Ahora cada candidata se puntúa por tipo de interfaz y clase de
+/// IP: WiFi/Ethernet con IPv4 privada de LAN primero; datos
+/// móviles y VPN quedan fuera como candidatas LAN.
+class LanCandidate {
+  final String iface; // nombre de interfaz (wlan0, rmnet0…)
+  final String ip;
+  final int score;
+  const LanCandidate(this.iface, this.ip, this.score);
+
+  /// ¿Sirve para anunciar la red local (alcanzable desde la LAN)?
+  bool get lanUsable => score > 0;
+
+  String get label {
+    final kind = ifaceKindLabel(iface);
+    return '$kind · $ip';
+  }
+}
+
+String ifaceKindLabel(String iface) {
+  final n = iface.toLowerCase();
+  if (n.startsWith('wlan') || n.startsWith('wifi') || n.startsWith('swlan')) {
+    return 'WiFi';
+  }
+  if (n.startsWith('ap') || n.contains('softap')) return 'Punto de acceso';
+  if (n.startsWith('eth') || n.startsWith('en')) return 'Ethernet';
+  if (_isCellularIface(n)) return 'Datos móviles';
+  if (_isVpnIface(n)) return 'VPN';
+  return iface;
+}
+
+bool _isCellularIface(String n) =>
+    n.startsWith('rmnet') ||
+    n.startsWith('ccmni') ||
+    n.startsWith('v4-rmnet') ||
+    n.startsWith('pdp') ||
+    n.startsWith('wwan') ||
+    n.startsWith('cell') ||
+    n.startsWith('seth') ||
+    n.contains('rmnet');
+
+bool _isVpnIface(String n) =>
+    n.startsWith('tun') ||
+    n.startsWith('tap') ||
+    n.startsWith('ppp') ||
+    n.startsWith('wg') ||
+    n.startsWith('ipsec');
+
+bool _isWifiIface(String n) =>
+    n.startsWith('wlan') ||
+    n.startsWith('wifi') ||
+    n.startsWith('swlan') ||
+    n.startsWith('ap') ||
+    n.contains('softap');
+
+bool _isEthIface(String n) => n.startsWith('eth') || n.startsWith('en');
+
+/// Puntúa una (interfaz, IP). >0 = candidata LAN utilizable.
+/// Función pura: se prueba con interfaces simuladas en
+/// test/lan_pick_test.dart.
+int lanScore(String iface, String ip) {
+  final n = iface.toLowerCase();
+  final parts = ip.split('.').map(int.tryParse).toList();
+  if (parts.length != 4 || parts.any((p) => p == null)) return -1000;
+  final a = parts[0]!, b = parts[1]!;
+  if (a == 127) return -1000; // loopback
+  if (a == 169 && b == 254) return -900; // link-local sin DHCP
+  final is192 = a == 192 && b == 168;
+  final is172 = a == 172 && b >= 16 && b <= 31;
+  final is10 = a == 10;
+  final isPrivate = is192 || is172 || is10;
+  if (_isCellularIface(n)) return -800; // datos móviles: nunca LAN
+  if (_isVpnIface(n)) return -700; // VPN: no es la LAN física
+  var score = 0;
+  if (_isWifiIface(n)) {
+    score += 100;
+  } else if (_isEthIface(n)) {
+    score += 90;
+  } else if (n.startsWith('br') || n.startsWith('bridge')) {
+    score += 40;
+  } else {
+    score += 30; // interfaz desconocida: posible, con cautela
+  }
+  if (is192) {
+    score += 50;
+  } else if (is172) {
+    score += 40;
+  } else if (is10) {
+    // 10.x en WiFi/Ethernet = hotspot o LAN válida; en interfaz
+    // desconocida puede ser CGNAT disfrazado: penaliza.
+    score += (_isWifiIface(n) || _isEthIface(n)) ? 20 : -60;
+  } else {
+    score -= 50; // IP pública en interfaz local: no es LAN típica
+  }
+  if (!isPrivate) score -= 30;
+  return score;
+}
+
+/// Ordena candidatas LAN de mejor a peor. Función pura.
+List<LanCandidate> rankLanCandidates(List<(String, String)> ifaces) {
+  final out = <LanCandidate>[];
+  for (final (iface, ip) in ifaces) {
+    out.add(LanCandidate(iface, ip, lanScore(iface, ip)));
+  }
+  out.sort((x, y) => y.score.compareTo(x.score));
+  return out;
+}
+
+/// Candidatas LAN reales del dispositivo, ordenadas.
+Future<List<LanCandidate>> lanCandidates() async {
   try {
     final ifs = await NetworkInterface.list(
         type: InternetAddressType.IPv4, includeLoopback: false);
-    String? fallback;
-    for (final ni in ifs) {
-      for (final a in ni.addresses) {
-        final ip = a.address;
-        if (ip.startsWith('192.168.') ||
-            ip.startsWith('10.') ||
-            RegExp(r'^172\.(1[6-9]|2\d|3[01])\.').hasMatch(ip)) {
-          return ip;
-        }
-        fallback ??= ip;
-      }
-    }
-    return fallback;
+    final pairs = <(String, String)>[
+      for (final ni in ifs)
+        for (final a in ni.addresses) (ni.name, a.address),
+    ];
+    return rankLanCandidates(pairs);
   } catch (_) {
-    return null;
+    return const [];
   }
+}
+
+/// Mejor IP LAN (WiFi/Ethernet), o null si no hay red local
+/// utilizable (p. ej. solo datos móviles). Antes devolvía
+/// cualquier IP privada, incluida la de datos móviles.
+Future<String?> localIp() async {
+  final cands = await lanCandidates();
+  for (final c in cands) {
+    if (c.lanUsable) return c.ip;
+  }
+  return null;
 }
 
 Future<String> _uniqueDest(String dir, String name) async {
@@ -710,7 +832,13 @@ class LocalNode {
   HttpServer? _server;
   RawDatagramSocket? _udp;
   Timer? _announceTimer;
+  Timer? _netWatch;
   String? ip;
+  // v2.0.24: interfaz LAN elegida (WiFi/Ethernet) y candidatas.
+  String? lanIface;
+  List<LanCandidate> lanOptions = [];
+  String? _manualIface; // elección manual de Mauricio, si la hace
+  bool get lanAvailable => ip != null;
   int httpPort = kLocalHttpPort;
   final Map<String, _Peer> peers = {};
   final List<Transfer> transfers = [];
@@ -880,11 +1008,105 @@ class LocalNode {
     }
   }
 
+  /// v2.0.24: (re)elige la interfaz LAN. Si la IP/interfaz cambia
+  /// (WiFi reconectada, otra red), actualiza dirección y QR,
+  /// reenlaza el descubrimiento a la interfaz nueva, limpia los
+  /// pares de la subred anterior y anuncia al momento.
+  Future<void> _refreshLan({bool initial = false}) async {
+    lanOptions = await lanCandidates();
+    LanCandidate? chosen;
+    if (_manualIface != null) {
+      for (final c in lanOptions) {
+        if (c.iface == _manualIface && c.lanUsable) {
+          chosen = c;
+          break;
+        }
+      }
+    }
+    chosen ??= lanOptions.where((c) => c.lanUsable).firstOrNull;
+    final newIp = chosen?.ip;
+    final newIface = chosen?.iface;
+    final changed = newIp != ip || newIface != lanIface;
+    ip = newIp;
+    lanIface = newIface;
+    if (!initial && changed && running) {
+      peers.clear();
+      await _bindDiscovery();
+      _announce();
+    }
+    if (changed) _notify();
+  }
+
+  /// Elección manual de interfaz desde la pantalla de red local.
+  Future<void> setLanIface(String? iface) async {
+    _manualIface = iface;
+    await _refreshLan();
+    if (running) {
+      peers.clear();
+      await _bindDiscovery();
+      _announce();
+    }
+    _notify();
+  }
+
+  /// Enlaza el socket de descubrimiento a la IP LAN elegida: así
+  /// el broadcast sale por la WiFi aunque la ruta por defecto sea
+  /// datos móviles (con 5G activo, un socket genérico enviaba el
+  /// descubrimiento por datos y no llegaba a la LAN).
+  Future<void> _bindDiscovery() async {
+    _udp?.close();
+    _udp = null;
+    discoveryError = null;
+    try {
+      final bindAddr = ip != null
+          ? InternetAddress(ip!)
+          : InternetAddress.anyIPv4;
+      _udp = await RawDatagramSocket.bind(bindAddr, kDiscoveryPort,
+          reuseAddress: true, reusePort: true);
+      _udp!.broadcastEnabled = true;
+      _udp!.listen(_onDatagram);
+    } catch (e) {
+      // Reserva: socket genérico (mejor que nada).
+      try {
+        _udp = await RawDatagramSocket.bind(
+            InternetAddress.anyIPv4, kDiscoveryPort,
+            reuseAddress: true, reusePort: true);
+        _udp!.broadcastEnabled = true;
+        _udp!.listen(_onDatagram);
+      } catch (_) {
+        _udp = null;
+        discoveryError = 'Descubrimiento automático no disponible: usa la '
+            'dirección manual o el QR. ($e)';
+      }
+    }
+  }
+
+  /// Texto real del estado de descubrimiento para la pantalla.
+  String get discoveryStatus {
+    if (discoveryError != null) return discoveryError!;
+    if (!lanAvailable) {
+      return 'Sin conexión WiFi: la red local necesita que este '
+          'dispositivo esté en la misma WiFi que el otro. '
+          'Conéctate a una WiFi y volverá a buscar solo.';
+    }
+    if (peers.isEmpty) {
+      return 'Buscando en ${ifaceKindLabel(lanIface ?? '')} '
+          '(${_subnetLabel(ip!)})… abre MauriExplorerAr (Red local) '
+          'en el otro dispositivo, conectado a la misma WiFi.';
+    }
+    return '${peers.length} dispositivo(s) en la misma WiFi.';
+  }
+
+  String _subnetLabel(String ip) {
+    final p = ip.split('.');
+    return p.length == 4 ? '${p[0]}.${p[1]}.${p[2]}.x' : ip;
+  }
+
   Future<void> _startImpl() async {
     await _loadConfig();
     lastError = null;
     try {
-      ip = await localIp();
+      await _refreshLan(initial: true);
       try {
         _server = await HttpServer.bind(InternetAddress.anyIPv4, kLocalHttpPort);
       } catch (_) {
@@ -897,20 +1119,16 @@ class LocalNode {
     }
     httpPort = _server!.port;
     _server!.listen(_handle, onError: (_) {});
-    try {
-      _udp = await RawDatagramSocket.bind(
-          InternetAddress.anyIPv4, kDiscoveryPort,
-          reuseAddress: true, reusePort: true);
-      _udp!.broadcastEnabled = true;
-      _udp!.listen(_onDatagram);
-    } catch (e) {
-      _udp = null;
-      discoveryError = 'Descubrimiento automático no disponible: usa la '
-          'dirección manual o el QR. ($e)';
-    }
+    await KeepAlive.acquireMulticastLock();
+    await _bindDiscovery();
     _announce();
     _announceTimer =
         Timer.periodic(const Duration(seconds: 3), (_) => _announce());
+    // v2.0.24: vigila cambios de red (WiFi nueva, IP nueva) y
+    // re-escanea sin reiniciar la pantalla.
+    _netWatch?.cancel();
+    _netWatch = Timer.periodic(
+        const Duration(seconds: 5), (_) => _refreshLan());
     // v2.0.5: servicio en primer plano para que Android no mate el servidor.
     await KeepAlive.acquire('local');
     _pushNotification(force: true);
@@ -919,8 +1137,10 @@ class LocalNode {
 
   Future<void> stop() async {
     _announceTimer?.cancel();
+    _netWatch?.cancel();
     _udp?.close();
     _udp = null;
+    await KeepAlive.releaseMulticastLock();
     await _server?.close(force: true);
     _server = null;
     peers.clear();
@@ -944,16 +1164,15 @@ class LocalNode {
     }));
     try {
       _udp!.send(msg, InternetAddress('255.255.255.255'), kDiscoveryPort);
-      // Broadcast dirigido a la subred /24, por si el router filtra el global.
-      final myIp = ip;
-      if (myIp != null) {
-        final parts = myIp.split('.');
-        if (parts.length == 4) {
-          _udp!.send(
-              msg,
-              InternetAddress('${parts[0]}.${parts[1]}.${parts[2]}.255'),
-              kDiscoveryPort);
-        }
+      // Broadcast dirigido a la subred /24 de cada candidata LAN,
+      // por si el router filtra el global.
+      final seen = <String>{};
+      for (final c in lanOptions.where((c) => c.lanUsable)) {
+        final parts = c.ip.split('.');
+        if (parts.length != 4) continue;
+        final bcast = '${parts[0]}.${parts[1]}.${parts[2]}.255';
+        if (!seen.add(bcast)) continue;
+        _udp!.send(msg, InternetAddress(bcast), kDiscoveryPort);
       }
     } catch (_) {}
     _notify();
@@ -1766,9 +1985,67 @@ s.textContent='Listo.';}
   }
 
   /// Envía archivos a un dispositivo descubierto (o por IP manual).
+  /// v2.0.24: comprueba que el par responde antes de enviar y
+  /// traduce el fallo a una causa legible. Devuelve null si el
+  /// par está listo, o el mensaje de error.
+  Future<String?> _preflight(String peerIp, int peerPort,
+      {required bool discovered}) async {
+    final client = HttpClient();
+    client.connectionTimeout = const Duration(seconds: 4);
+    try {
+      final req = await client
+          .getUrl(Uri.parse('http://$peerIp:$peerPort/ping'))
+          .timeout(const Duration(seconds: 4));
+      final resp = await req.close().timeout(const Duration(seconds: 4));
+      await resp.drain<void>();
+      if (resp.statusCode == HttpStatus.ok) return null;
+      return 'El otro dispositivo respondió HTTP ${resp.statusCode}: '
+          'comprueba que tiene «Red local» abierta.';
+    } on TimeoutException {
+      return discovered
+          ? 'Sin respuesta de $peerIp aunque se descubrió en la red: '
+              'puede que tu router aísle los dispositivos entre sí '
+              '(aislamiento AP) o que el otro haya salido de la WiFi.'
+          : 'Sin respuesta de $peerIp: comprueba que ambos estáis en '
+              'la misma WiFi y que el otro tiene «Red local» abierta.';
+    } on SocketException catch (e) {
+      final refused = e.osError?.errorCode == 111 ||
+          e.message.contains('Connection refused');
+      return refused
+          ? 'Conexión rechazada en $peerIp:$peerPort: el otro '
+              'dispositivo no tiene «Red local» abierta o usa otro puerto.'
+          : 'No se pudo conectar con $peerIp ($e). '
+              '¿Estáis en la misma WiFi?';
+    } catch (e) {
+      return 'No se pudo conectar con $peerIp: $e';
+    } finally {
+      client.close(force: true);
+    }
+  }
+
   Future<void> sendTo(
-      String peerIp, int peerPort, String peerName, List<String> paths) async {
-    for (final p in await expandToFiles(paths)) {
+      String peerIp, int peerPort, String peerName, List<String> paths,
+      {bool discovered = false}) async {
+    final files = await expandToFiles(paths);
+    // Preflight: si el par no responde, un solo error claro en
+    // vez de fallar archivo a archivo sin explicación.
+    final preError = await _preflight(peerIp, peerPort,
+        discovered: discovered);
+    if (preError != null) {
+      for (final p in files) {
+        final file = File(p);
+        if (!await file.exists()) continue;
+        final t = Transfer(_base(p), await file.length(),
+            sending: true, peer: peerName)
+          ..finished = true
+          ..error = preError;
+        transfers.insert(0, t);
+        await _recordHistory(t);
+      }
+      _notify();
+      return;
+    }
+    for (final p in files) {
       final file = File(p);
       if (!await file.exists()) continue;
       final total = await file.length();
@@ -1776,6 +2053,7 @@ s.textContent='Listo.';}
       transfers.insert(0, t);
       _notify();
       final client = HttpClient();
+      client.connectionTimeout = const Duration(seconds: 5);
       HttpClientRequest? request;
       t.onCancel = () {
         try {
@@ -1799,7 +2077,18 @@ s.textContent='Listo.';}
         await resp.drain<void>();
         t.finished = true;
         t.ok = resp.statusCode == HttpStatus.ok;
-        if (!t.ok) t.error = 'HTTP ${resp.statusCode}';
+        if (!t.ok) {
+          t.error = resp.statusCode == HttpStatus.forbidden
+              ? 'El otro dispositivo no acepta archivos ahora '
+                  '(servicio de recepción apagado).'
+              : 'HTTP ${resp.statusCode}';
+        }
+      } on TimeoutException {
+        t.finished = true;
+        if (!t.cancelled) {
+          t.error = 'Tiempo agotado enviando a $peerIp: la conexión '
+              'se cortó o la WiFi dejó de responder.';
+        }
       } catch (e) {
         t.finished = true;
         if (!t.cancelled) t.error = '$e';
@@ -2149,17 +2438,28 @@ class _LocalPasaState extends State<LocalPasaScreen> {
       await _chooseFiles();
       if (toSend.isEmpty) return;
     }
-    unawaited(node.sendTo(peer.ip, peer.port, peer.name, [...toSend]));
-    if (mounted) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text('Enviando a ${peer.name}…')));
+    _msg('Enviando a ${peer.name}…');
+    await node.sendTo(peer.ip, peer.port, peer.name, [...toSend],
+        discovered: true);
+    if (!mounted) return;
+    final failed = node.transfers.where((t) => t.error != null).firstOrNull;
+    if (failed != null) {
+      _msg(failed.error!);
+    } else {
+      _msg('Enviado a ${peer.name}');
     }
   }
 
   Future<void> _sendManual() async {
+    if (!node.lanAvailable) {
+      _msg('Sin conexión WiFi: conéctate a la misma WiFi que el '
+          'otro dispositivo para enviar por red local.');
+      return;
+    }
     var text = manualCtrl.text.trim();
     if (text.isEmpty) {
-      _msg('Escribe la dirección del otro dispositivo (IP o IP:puerto)');
+      _msg('Elige un dispositivo de «Dispositivos cercanos» o '
+          'escribe su dirección (IP o IP:puerto)');
       return;
     }
     if (!text.contains(':')) text = '$text:$kLocalHttpPort';
@@ -2176,8 +2476,15 @@ class _LocalPasaState extends State<LocalPasaScreen> {
       await _chooseFiles();
       if (toSend.isEmpty) return;
     }
-    unawaited(node.sendTo(ip, port, ip, [...toSend]));
     _msg('Enviando a $ip…');
+    await node.sendTo(ip, port, ip, [...toSend]);
+    if (!mounted) return;
+    final failed = node.transfers.where((t) => t.error != null).firstOrNull;
+    if (failed != null) {
+      _msg(failed.error!);
+    } else {
+      _msg('Enviado a $ip');
+    }
   }
 
   @override
@@ -2213,12 +2520,46 @@ class _LocalPasaState extends State<LocalPasaScreen> {
             const SizedBox(height: 4),
             Text(
                 node.running
-                    ? 'Recibiendo en ${node.address}\n'
-                        'Los archivos llegan a Descargas/MauriExplorerAr'
+                    ? (node.lanAvailable
+                        ? 'Recibiendo en ${node.address}\n'
+                            'Red: ${ifaceKindLabel(node.lanIface ?? '')} · '
+                            'Los archivos llegan a Descargas/MauriExplorerAr'
+                        : 'Servidor encendido, pero sin red WiFi')
                     : 'Servidor detenido',
                 textAlign: TextAlign.center,
                 style: const TextStyle(color: Colors.white70)),
-            if (node.running) ...[
+            if (node.running && !node.lanAvailable) ...[
+              const SizedBox(height: 10),
+              Container(
+                decoration: card3d(accent: kGold),
+                padding: const EdgeInsets.all(12),
+                child: const Text(
+                    'Este dispositivo no está en una red WiFi '
+                    '(solo datos móviles). La red local necesita '
+                    'WiFi: conéctate a la misma WiFi que el otro '
+                    'dispositivo y la dirección aparecerá sola.',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(color: kGold, fontSize: 13)),
+              ),
+            ],
+            if (node.running &&
+                node.lanOptions.where((c) => c.lanUsable).length > 1) ...[
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 8,
+                alignment: WrapAlignment.center,
+                children: [
+                  for (final c
+                      in node.lanOptions.where((c) => c.lanUsable))
+                    ChoiceChip(
+                      label: Text(c.label),
+                      selected: c.iface == node.lanIface,
+                      onSelected: (_) => node.setLanIface(c.iface),
+                    ),
+                ],
+              ),
+            ],
+            if (node.running && node.lanAvailable) ...[
               const SizedBox(height: 14),
               Container(
                 color: Colors.white,
@@ -2297,12 +2638,9 @@ class _LocalPasaState extends State<LocalPasaScreen> {
             style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
         const SizedBox(height: 6),
         if (peers.isEmpty)
-          Text(
-              node.discoveryError ??
-                  'Buscando… abre MauriExplorerAr (Red local) en el otro '
-                      'dispositivo, conectado a la misma WiFi.',
+          Text(node.discoveryStatus,
               style: TextStyle(
-                  color: node.discoveryError != null
+                  color: (node.discoveryError != null || !node.lanAvailable)
                       ? kGold
                       : Colors.white70))
         else
