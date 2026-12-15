@@ -555,3 +555,24 @@ versión encima de la anterior sin desinstalar y sin perder datos.
   PollSignaling verificado además en local contra el mock Node
   con Dart 3.5.4 (todas las comprobaciones en verde).
 - Versión 2.0.23+2025. Misma firma estable de siempre.
+
+## v2.0.25 (2026-12-15) — «Ocultar carpetas» en Descargas
+- Petición de Mauricio: en Descargas la vista se muestra tal cual,
+  con una opción para ocultar las carpetas; al marcarla solo se ven
+  archivos y al desmarcarla las carpetas vuelven a mostrarse.
+- Interruptor visible «Ocultar carpetas» en Descargas y sus
+  subcarpetas (fila con Switch enfocable por D-pad + opción marcada
+  en el menú ⋮ de la vista). Solo Descargas: fuera de ella no
+  aparece ni afecta. Funciones puras en
+  lib/domain/downloads_filter.dart (isDownloadsPath por raíces de
+  unidades, visibleWithHideFolders, hiddenFolderCount).
+- Con el filtro activo: solo archivos, aviso «N carpeta(s)
+  oculta(s): no se han borrado», estado vacío propio si solo hay
+  carpetas (botón Mostrar carpetas) y la búsqueda en la carpeta
+  respeta el filtro. Las carpetas ocultas seleccionadas salen de la
+  selección. Preferencia guardada (Store downloadsHideFolders) y
+  recordada entre visitas. Orden fecha descendente intacto.
+- Pruebas: test/downloads_filter_test.dart (filtro con mezcla,
+  contador, detección de ruta Descargas/subcarpetas/otras unidades
+  y persistencia de la preferencia en el Store).
+- Versión 2.0.25+2027. Misma firma estable de siempre.

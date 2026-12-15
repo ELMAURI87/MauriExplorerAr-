@@ -4,7 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart' show compute;
 import 'package:flutter/services.dart';
 import 'package:share_plus/share_plus.dart';
-import '../domain/models.dart'; import '../data/services.dart'; import 'theme.dart'; import 'viewers.dart'; import 'archives.dart'; import 'network.dart'; import 'search.dart'; import 'thumb.dart';
+import '../domain/models.dart'; import '../domain/downloads_filter.dart'; import '../data/services.dart'; import 'theme.dart'; import 'viewers.dart'; import 'archives.dart'; import 'network.dart'; import 'search.dart'; import 'thumb.dart';
 
 class ExplorerScreen extends StatefulWidget { final String title; final String path; final Set<String>? onlyExts;
   /// Categoría de BIBLIOTECA (images/video/audio/documents/apk/compressed/recent):
@@ -30,6 +30,22 @@ class _ES extends State<ExplorerScreen> {
   final ScrollController _scroll=ScrollController();
   bool get isLibrary => widget.libraryKind!=null;
   bool get isFixed => widget.fixedPaths!=null;
+  // «Ocultar carpetas» (v2.0.25): solo en Descargas y sus subcarpetas.
+  // La vista se muestra tal cual; al activar el interruptor las
+  // carpetas desaparecen de la lista (sin borrarse) y solo se ven
+  // archivos; al desactivarlo vuelven al instante. Preferencia
+  // guardada en Store (downloadsHideFolders).
+  bool hideFolders=false;
+  bool get inDownloads => !isLibrary && !isFixed && !isTrash &&
+      isDownloadsPath(path, roots.map((r)=>r.$1).toList());
+  int get hiddenFolders => hiddenFolderCount(items, inDownloads && hideFolders);
+  void _setHideFolders(bool v){
+    setState(()=>hideFolders=v);
+    // Una carpeta seleccionada que queda oculta no debe seguir en la
+    // selección (no se actúa sobre lo que no se ve).
+    if(v) selected.removeWhere((p)=>items.any((e)=>e.path==p && e.isDir));
+    Store.update((s){ s['downloadsHideFolders']=v; });
+  }
   // Papelera también dentro de una carpeta eliminada (antes isTrash se
   // perdía al abrirla y no había Restaurar dentro).
   bool get isTrash => isInside(path, kTrashDir);
@@ -55,6 +71,7 @@ class _ES extends State<ExplorerScreen> {
       final m=s['sortMode'] as String?; final a=s['sortAsc'] as bool?;
       if(m!=null) sort=SortMode.values.firstWhere((e)=>e.name==m, orElse:()=>SortMode.date);
       if(a!=null) asc=a;
+      hideFolders=s['downloadsHideFolders']==true;
     }catch(_){}
     if(mounted) _load(); }
   Future<void> _saveSortPref() => Store.update((s){ s['sortMode']=sort.name; s['sortAsc']=asc; });
@@ -162,6 +179,9 @@ class _ES extends State<ExplorerScreen> {
   }
   List<FileItem> get displayed {
     var out=items.where((e)=>filter.isEmpty||e.name.toLowerCase().contains(filter.toLowerCase())).toList();
+    // «Ocultar carpetas» en Descargas: la búsqueda en esta carpeta
+    // también respeta el filtro (no muestra carpetas ocultas).
+    out=visibleWithHideFolders(out, inDownloads && hideFolders);
     if(isLibrary || widget.onlyExts!=null || isFixed){ out.sort((a,b){
       // Carpetas primero (igual que listDir en carpetas normales).
       if(a.isDir!=b.isDir) return a.isDir?-1:1;
@@ -688,6 +708,7 @@ class _ES extends State<ExplorerScreen> {
           case 'hidden': hidden=!hidden; break; case 'asc': asc=!asc; break;
           case 'name': sort=SortMode.name; break; case 'date': sort=SortMode.date; break;
           case 'size': sort=SortMode.size; break; case 'type': sort=SortMode.type; break;
+          case 'hideFolders': _setHideFolders(!hideFolders); return;
           case 'folder': await _create(true); return; case 'file': await _create(false); return;
           case 'organize': await _organize(); return;
           case 'restoreOrg': await _restoreOrganize(); return; }
@@ -701,6 +722,7 @@ class _ES extends State<ExplorerScreen> {
           CheckedPopupMenuItem(value:'type', checked:sort==SortMode.type, child:const Text('Ordenar por tipo')),
           PopupMenuItem(value:'asc', child:Text(asc?'Orden: ascendente (tocar para descendente)':'Orden: descendente (tocar para ascendente)')),
           if(!isTrash) PopupMenuItem(value:'hidden', child:Text(hidden?'Ocultar ocultos':'Mostrar ocultos')),
+          if(inDownloads) CheckedPopupMenuItem(value:'hideFolders', checked:hideFolders, child:const Text('Ocultar carpetas')),
           if(!isLibrary && !isTrash && !isFixed) const PopupMenuItem(value:'folder', child:Text('Nueva carpeta')),
           if(!isLibrary && !isTrash && !isFixed) const PopupMenuItem(value:'file', child:Text('Nuevo archivo')),
           if(!isLibrary && !isTrash && !isFixed) const PopupMenuItem(value:'organize', child:Text('Organizar por tipo')),
@@ -731,6 +753,27 @@ class _ES extends State<ExplorerScreen> {
           child: TextField(decoration:const InputDecoration(prefixIcon:Icon(Icons.search), hintText:'Buscar en esta carpeta…',
             border:OutlineInputBorder(borderRadius:BorderRadius.all(Radius.circular(14)))),
             onChanged:(v)=>setState(()=>filter=v))),
+        // Interruptor visible de Descargas: «Ocultar carpetas».
+        // El Switch es enfocable con D-pad en TV; tocar la fila
+        // también alterna. Con el filtro activo se avisa cuántas
+        // carpetas están ocultas (no se han borrado).
+        if(inDownloads) Padding(padding:const EdgeInsets.fromLTRB(12,0,12,4),
+          child: Material(color:Colors.white.withOpacity(0.06),
+            borderRadius:BorderRadius.circular(14),
+            child: InkWell(borderRadius:BorderRadius.circular(14),
+              onTap:()=>_setHideFolders(!hideFolders),
+              child: Padding(padding:const EdgeInsets.symmetric(horizontal:12, vertical:2),
+                child: Row(children:[
+                  Icon(hideFolders?Icons.folder_off:Icons.folder, color:kFolder, size:22),
+                  const SizedBox(width:10),
+                  Expanded(child: Column(crossAxisAlignment:CrossAxisAlignment.start, children:[
+                    const Text('Ocultar carpetas', style:TextStyle(fontWeight:FontWeight.w700)),
+                    if(hideFolders && hiddenFolders>0)
+                      Text('$hiddenFolders carpeta(s) oculta(s): no se han borrado',
+                        style:const TextStyle(color:Colors.white70, fontSize:12)),
+                  ])),
+                  Switch(value:hideFolders, onChanged:_setHideFolders),
+                ]))))),
         if(selected.isNotEmpty) _selectionBar(),
         Expanded(child: loading
           ? Center(child: Column(mainAxisSize:MainAxisSize.min, children:[
@@ -743,7 +786,18 @@ class _ES extends State<ExplorerScreen> {
               itemCount:displayed.length, itemBuilder:(_,i)=>RepaintBoundary(child:_tile(displayed[i])))
             : ListView.builder(controller:_scroll, cacheExtent:900, addAutomaticKeepAlives:false, itemCount:displayed.length, itemBuilder:(_,i)=>RepaintBoundary(child:_row(displayed[i])))),
       ]))); }
-  Widget _emptyState()=> isFixed && filter.isEmpty && error==null
+  Widget _emptyState()=> inDownloads && hideFolders && hiddenFolders>0 && filter.isEmpty && error==null
+    ? Center(child: Padding(padding:const EdgeInsets.all(28), child: Column(mainAxisSize:MainAxisSize.min, children:[
+        const Icon(Icons.folder_off, size:64, color:kFolder), const SizedBox(height:14),
+        const Text('Aquí solo hay carpetas y están ocultas', style:TextStyle(fontSize:18, fontWeight:FontWeight.w800), textAlign:TextAlign.center),
+        const SizedBox(height:8),
+        Text('$hiddenFolders carpeta(s) oculta(s) por «Ocultar carpetas». No se han borrado: desactiva la opción para verlas.',
+          textAlign:TextAlign.center, style:const TextStyle(color:Colors.white70)),
+        const SizedBox(height:18),
+        FilledButton.icon(icon:const Icon(Icons.folder), label:const Text('Mostrar carpetas'),
+          onPressed:()=>_setHideFolders(false)),
+      ])))
+    : isFixed && filter.isEmpty && error==null
     ? Center(child: Padding(padding:const EdgeInsets.all(28), child: Column(mainAxisSize:MainAxisSize.min, children:[
         const Icon(Icons.star_border, size:64, color:kGold), const SizedBox(height:14),
         const Text('Aún no tienes favoritos', style:TextStyle(fontSize:18, fontWeight:FontWeight.w800)),
