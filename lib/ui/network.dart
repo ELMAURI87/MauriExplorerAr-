@@ -28,6 +28,7 @@ import '../data/services.dart';
 import '../domain/models.dart';
 import 'archives.dart';
 import 'theme.dart';
+import 'whatsapp_watch.dart';
 
 const int kDiscoveryPort = 48123;
 const int kLocalHttpPort = 48124;
@@ -705,6 +706,13 @@ class NetworkOptions extends StatelessWidget {
         'SFTP / SMB',
         'Estado honesto y alternativas que sí funcionan',
         () => const SftpSmbScreen()
+      ),
+      (
+        Icons.chat,
+        kGreen,
+        'Vigilar descargas de WhatsApp',
+        'Al descargar un archivo de un chat, te pregunto dónde guardarlo',
+        () => const WhatsAppWatchScreen()
       ),
     ];
     final node = LocalNode.instance;

@@ -576,3 +576,50 @@ versión encima de la anterior sin desinstalar y sin perder datos.
   contador, detección de ruta Descargas/subcarpetas/otras unidades
   y persistencia de la preferencia en el Store).
 - Versión 2.0.25+2027. Misma firma estable de siempre.
+
+## v2.0.26 (2026-12-18) — «Vigilar descargas de WhatsApp»
+- Petición de Mauricio: detectar cuándo descarga un archivo o
+  documento de un chat de WhatsApp y que la app le pregunte dónde
+  quiere guardarlo. WhatsApp guarda en su carpeta sin preguntar:
+  se vigilan sus carpetas de medios (Android/media/com.whatsapp/
+  WhatsApp/Media + Documents/Images/Video/Audio/Voice Notes/Gifs/
+  Stickers, com.whatsapp.w4b y la ruta antigua WhatsApp/Media).
+- Detección: FileObserver nativo (WhatsAppWatcher.kt, eventos por
+  EventChannel mauriexplorer/whatsapp_events) + escaneo periódico
+  en Dart como red de seguridad (20 s en reposo, 4 s con
+  candidatos). Un archivo cuenta cuando su tamaño se estabiliza
+  ≥3,5 s (descarga terminada); firma ruta|tamaño|fecha en registro
+  de vistos persistente (Store waSeen, tope 4000): cada descarga
+  se trata una sola vez. Primera activación: línea base (todo lo
+  existente cuenta como visto). Tras reinicio del proceso solo
+  cuenta lo posterior al último escaneo (waLastScanMs).
+- Sin regla: notificación nativa «Archivo nuevo de WhatsApp» con
+  acciones Guardar en… (abre la app: extra wa_open -> canal
+  mauriexplorer/wa_control -> sección con diálogo) y Dejar donde
+  está (WaDismissReceiver -> preferencias wa_dismissed -> Dart lo
+  aplica). Diálogo en la app: nombre, tipo, tamaño, selector de
+  carpeta completo (pickFolder), Mover/Copiar, «Recordar para
+  este tipo» y «Aplicar a los N archivos». Varios pendientes:
+  lista en la sección + «Guardar todos en…».
+- Reglas por extensión (Store waRules): guardar sola en carpeta X
+  moviendo o copiando, con notificación discreta; editables en la
+  sección (cambiar carpeta, mover/copiar, volver a preguntar).
+- Historial (Store waHistory, 100): origen, destino, fecha,
+  movido/copiado/dejado; «Deshacer último movimiento» devuelve el
+  archivo a WhatsApp si sigue en su destino y lo marca visto para
+  no reavisar. Nunca se borra sin elección expresa; mover/copiar
+  con moveEntity/copyEntity y Favorites.remap.
+- Segundo plano: motivo KeepAlive «whatsapp» sobre la
+  infraestructura v2.0.19 (motor en caché + servicio pegajoso);
+  interruptor espejo nativo (wa_state/wa_on): BootReceiver y
+  ServerRestartReceiver arrancan el servicio si el servidor O la
+  vigilancia quedaron encendidos; el botón Detener del servidor
+  ya no mata el servicio si la vigilancia sigue encendida.
+  Sección visible en LOCAL (tarjeta con estado/pendientes) y en
+  RED. Diálogos siempre, D-pad con Switch/segmentos/botones.
+- Pruebas: test/whatsapp_watch_test.dart (detección una sola vez,
+  firma nueva al cambiar tamaño, poda del registro, reglas,
+  deshacer, carpetas w4b/antigua, filtros .nomedia/.thumbnails/
+  temporales). Honestidad: la detección en su teléfono real la
+  confirma Mauricio.
+- Versión 2.0.26+2028. Misma firma estable de siempre.

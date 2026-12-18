@@ -40,6 +40,12 @@ class MainActivity : FlutterActivity() {
     setIntent(intent)
     NativeBridge.currentIntent = intent
     NativeBridge.sharedCacheKey = null
+    // v2.0.26: toque en la notificación de WhatsApp con la app ya
+    // abierta: Dart abre la sección y el diálogo de guardar.
+    if (intent.getBooleanExtra(WhatsAppWatcher.EXTRA_WA_OPEN, false)) {
+      intent.removeExtra(WhatsAppWatcher.EXTRA_WA_OPEN)
+      NativeBridge.waControl?.invokeMethod("waOpen", null)
+    }
   }
 
   override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {

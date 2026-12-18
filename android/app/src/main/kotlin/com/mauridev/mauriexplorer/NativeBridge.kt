@@ -55,6 +55,9 @@ object NativeBridge {
   var currentIntent: Intent? = null
   /// Canal servicio -> Dart para detener el servidor desde la notificación.
   var serverControl: MethodChannel? = null
+  /// Canal nativo -> Dart de la vigilancia de WhatsApp (v2.0.26):
+  /// abrir el diálogo de guardar y aplicar «Dejar donde está».
+  var waControl: MethodChannel? = null
   private var multicastLock: WifiManager.MulticastLock? = null
 
   fun attachActivity(a: Activity) { activityRef = WeakReference(a) }
@@ -78,6 +81,8 @@ object NativeBridge {
     appContext = context.applicationContext
     serverControl = MethodChannel(
       engine.dartExecutor.binaryMessenger, "mauriexplorer/server_control")
+    waControl = MethodChannel(
+      engine.dartExecutor.binaryMessenger, "mauriexplorer/wa_control")
     registerChannels(engine)
   }
 
@@ -179,6 +184,17 @@ object NativeBridge {
   }
 
   fun registerChannels(engine: FlutterEngine) {
+    // Eventos de archivos nuevos en las carpetas de WhatsApp
+    // (FileObserver nativo; Dart escanea y decide).
+    EventChannel(engine.dartExecutor.binaryMessenger, "mauriexplorer/whatsapp_events")
+      .setStreamHandler(object : EventChannel.StreamHandler {
+        override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
+          WhatsAppWatcher.eventSink = events
+        }
+        override fun onCancel(arguments: Any?) {
+          WhatsAppWatcher.eventSink = null
+        }
+      })
     EventChannel(engine.dartExecutor.binaryMessenger, "mauriexplorer/volumes")
       .setStreamHandler(object : EventChannel.StreamHandler {
         override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
@@ -381,6 +397,51 @@ object NativeBridge {
         }
         "exploreSwitchOn" -> {
           result.success(KeepAliveService.exploreSwitchOn(appContext))
+        }
+        // Vigilancia de descargas de WhatsApp (v2.0.26): FileObserver
+        // nativo sobre las carpetas de medios + notificaciones con
+        // acciones. La lógica (vistos, reglas, historial) vive en Dart.
+        "waStartWatch" -> {
+          val dirs = call.argument<List<String>>("dirs") ?: emptyList()
+          WhatsAppWatcher.startWatching(dirs)
+          result.success(null)
+        }
+        "waStopWatch" -> {
+          WhatsAppWatcher.stopWatching()
+          WhatsAppWatcher.cancelPending(appContext)
+          result.success(null)
+        }
+        "waNotifyPending" -> {
+          val count = call.argument<Int>("count") ?: 0
+          val name = call.argument<String>("name") ?: ""
+          val paths = call.argument<List<String>>("paths") ?: emptyList()
+          if (count > 0) WhatsAppWatcher.notifyPending(appContext, count, name, paths)
+          else WhatsAppWatcher.cancelPending(appContext)
+          result.success(null)
+        }
+        "waNotifySaved" -> {
+          WhatsAppWatcher.notifySaved(appContext,
+            call.argument<String>("text") ?: "")
+          result.success(null)
+        }
+        "waSetSwitch" -> {
+          WhatsAppWatcher.setSwitch(appContext,
+            call.argument<Boolean>("on") ?: false)
+          result.success(null)
+        }
+        "waSwitchOn" -> {
+          result.success(WhatsAppWatcher.switchOn(appContext))
+        }
+        "waDismissed" -> {
+          result.success(WhatsAppWatcher.takeDismissed(appContext))
+        }
+        // ¿La app se abrió tocando la notificación de WhatsApp?
+        // Se consume el extra para no repetir la apertura.
+        "waOpenedFromNotification" -> {
+          val i = currentIntent
+          val opened = i?.getBooleanExtra(WhatsAppWatcher.EXTRA_WA_OPEN, false) == true
+          if (opened) i?.removeExtra(WhatsAppWatcher.EXTRA_WA_OPEN)
+          result.success(opened)
         }
         else -> result.notImplemented()
       }

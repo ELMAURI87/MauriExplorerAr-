@@ -99,33 +99,40 @@ class KeepAliveService : Service() {
 
   private fun stopExplore() {
     setExploreSwitch(this, false)
+    // v2.0.26: si la vigilancia de WhatsApp sigue encendida, el
+    // servicio NO se detiene: solo se apaga el servidor (Dart
+    // conserva el motivo «whatsapp» y el servicio sigue vivo).
+    val keepForWhatsApp = WhatsAppWatcher.switchOn(this)
+    fun maybeStop() {
+      if (!keepForWhatsApp) stopSelf()
+    }
     val channel = NativeBridge.serverControl
     if (channel == null) {
-      stopSelf()
+      maybeStop()
       return
     }
     // Dart detiene el servidor y, al no quedar motivos, llama a
     // stopKeepAlive. Si no responde en 4 s, se para igualmente.
-    val fallback = Runnable { stopSelf() }
+    val fallback = Runnable { maybeStop() }
     stopFallback = fallback
     Handler(Looper.getMainLooper()).postDelayed(fallback, 4000)
     try {
       channel.invokeMethod("stopExplore", null, object : MethodChannel.Result {
         override fun success(result: Any?) {
           Handler(Looper.getMainLooper()).removeCallbacks(fallback)
-          stopSelf()
+          maybeStop()
         }
         override fun error(code: String, message: String?, details: Any?) {
           Handler(Looper.getMainLooper()).removeCallbacks(fallback)
-          stopSelf()
+          maybeStop()
         }
         override fun notImplemented() {
           Handler(Looper.getMainLooper()).removeCallbacks(fallback)
-          stopSelf()
+          maybeStop()
         }
       })
     } catch (_: Exception) {
-      stopSelf()
+      maybeStop()
     }
   }
 

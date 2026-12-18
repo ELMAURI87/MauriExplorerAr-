@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'data/services.dart';
+import 'data/whatsapp_watch.dart';
 import 'domain/models.dart';
 import 'ui/theme.dart';
 import 'ui/explorer.dart';
@@ -11,6 +12,7 @@ import 'ui/network.dart';
 import 'ui/search.dart';
 import 'ui/browser.dart';
 import 'ui/duplicates.dart';
+import 'ui/whatsapp_watch.dart';
 
 // MauriExplorerAr · Home "explorador oscuro eléctrico"
 // By Mauricio Flores
@@ -24,6 +26,9 @@ void main() {
   // (también cuando el proceso resucita sin pantalla tras un corte
   // del sistema o un reinicio del teléfono).
   LocalNode.instance.restoreExplore();
+  // v2.0.26: la vigilancia de descargas de WhatsApp también vuelve
+  // sola si quedó encendida.
+  WhatsAppWatch.instance.restore();
 }
 
 class MauriApp extends StatelessWidget {
@@ -85,11 +90,24 @@ class _HomeScreenState extends State<HomeScreen> {
     _volSub = Native.volumeEvents.listen((vols) {
       if (mounted) setState(() => _volumes = vols);
     }, onError: (_) {});
+    // v2.0.26: toque en la notificación de WhatsApp -> abrir la
+    // sección y tratar el pendiente.
+    WhatsAppWatch.instance.openRequests.addListener(_openWhatsAppWatch);
+  }
+
+  void _openWhatsAppWatch() {
+    if (!mounted) return;
+    Navigator.push(
+        context,
+        MaterialPageRoute(
+            builder: (_) =>
+                const WhatsAppWatchScreen(autoHandle: true)));
   }
 
   @override
   void dispose() {
     _volSub?.cancel();
+    WhatsAppWatch.instance.openRequests.removeListener(_openWhatsAppWatch);
     super.dispose();
   }
 
@@ -526,6 +544,56 @@ class _HomeScreenState extends State<HomeScreen> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         const SectionTitle('Explorar'),
+        // v2.0.26: sección propia bien visible de la vigilancia de
+        // descargas de WhatsApp, con su estado y pendientes.
+        ValueListenableBuilder<int>(
+          valueListenable: WhatsAppWatch.instance.tick,
+          builder: (_, __, ___) {
+            final wa = WhatsAppWatch.instance;
+            return Padding(
+              padding: const EdgeInsets.only(bottom: 14),
+              child: ElectricCard(
+                accent: kGreen,
+                onTap: () => Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                        builder: (_) => const WhatsAppWatchScreen())),
+                child: Row(children: [
+                  const OrbIcon3D(icon: Icons.chat, color: kGreen, size: 52),
+                  const SizedBox(width: 14),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text('Vigilar descargas de WhatsApp',
+                            style: TextStyle(
+                                fontSize: 16.5, fontWeight: FontWeight.w800)),
+                        Text(
+                          wa.pending.isNotEmpty
+                              ? '${wa.pending.length} archivo(s) esperando dónde guardarlos'
+                              : wa.on
+                                  ? 'Encendido: te preguntaré dónde guardar cada descarga'
+                                  : 'Pregúntame dónde guardar lo que descargues de WhatsApp',
+                          style: TextStyle(
+                              color: wa.pending.isNotEmpty
+                                  ? kGold
+                                  : Colors.white70,
+                              fontWeight: wa.pending.isNotEmpty
+                                  ? FontWeight.w700
+                                  : FontWeight.normal),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Icon(wa.on ? Icons.visibility : Icons.visibility_off,
+                      color: wa.on ? kGreen : Colors.white38),
+                  const SizedBox(width: 6),
+                  const Icon(Icons.chevron_right, color: Colors.white54),
+                ]),
+              ),
+            );
+          },
+        ),
         _grid(big, isTv, onTap: (cat) {
           if (cat.title == 'Papelera') { _openTrash(); return; }
           if (cat.title == 'Favoritos') {

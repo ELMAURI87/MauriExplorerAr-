@@ -14,7 +14,10 @@ import android.content.Intent
 /// Creado por Mauricio Flores.
 class BootReceiver : BroadcastReceiver() {
   override fun onReceive(context: Context, intent: Intent?) {
-    if (!KeepAliveService.exploreSwitchOn(context)) return
+    // v2.0.26: también vuelve la vigilancia de WhatsApp si quedó
+    // encendida (Dart la rearma al arrancar el motor).
+    if (!KeepAliveService.exploreSwitchOn(context) &&
+        !WhatsAppWatcher.switchOn(context)) return
     if (!KeepAliveService.start(context)) {
       KeepAliveService.postPausedNotification(context)
     }
@@ -24,7 +27,8 @@ class BootReceiver : BroadcastReceiver() {
 /// Rearranque programado tras el límite dataSync de Android 15.
 class ServerRestartReceiver : BroadcastReceiver() {
   override fun onReceive(context: Context, intent: Intent?) {
-    if (!KeepAliveService.exploreSwitchOn(context)) return
+    if (!KeepAliveService.exploreSwitchOn(context) &&
+        !WhatsAppWatcher.switchOn(context)) return
     if (!KeepAliveService.start(context)) {
       KeepAliveService.postPausedNotification(context)
     }

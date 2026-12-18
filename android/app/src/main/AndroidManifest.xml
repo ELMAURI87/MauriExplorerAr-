@@ -58,6 +58,13 @@
                 <action android:name="com.mauridev.mauriexplorer.SERVER_RESTART"/>
             </intent-filter>
         </receiver>
+        <!-- v2.0.26: botón «Dejar donde está» de la notificación de
+             descargas de WhatsApp. -->
+        <receiver android:name=".WaDismissReceiver" android:exported="false">
+            <intent-filter>
+                <action android:name="com.mauridev.mauriexplorer.WA_DISMISS"/>
+            </intent-filter>
+        </receiver>
         <provider android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider" android:exported="false"
             android:grantUriPermissions="true">
