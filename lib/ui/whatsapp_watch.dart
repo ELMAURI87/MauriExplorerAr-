@@ -253,16 +253,18 @@ class _WhatsAppWatchScreenState extends State<WhatsAppWatchScreen> {
   }
 
   Future<void> _refresh() async {
-    try {
-      _granted = await Native.hasAllFiles();
-    } catch (_) {}
-    _dirs = await _wa.watchDirs();
-    if (mounted) setState(() {});
+    // La petición de apertura se atiende primero: el diálogo no
+    // debe esperar al listado de carpetas vigiladas.
     if (widget.autoHandle) {
       final req =
           domain.WaOpenRequest(0, widget.autoHandlePath);
       _handlePaths(domain.resolveWaOpenPaths(req, _wa.pending));
     }
+    try {
+      _granted = await Native.hasAllFiles();
+    } catch (_) {}
+    _dirs = await _wa.watchDirs();
+    if (mounted) setState(() {});
   }
 
   /// Abre el diálogo de guardar para [paths] (null = solo lista).
@@ -271,6 +273,8 @@ class _WhatsAppWatchScreenState extends State<WhatsAppWatchScreen> {
   Future<void> _handlePaths(List<String>? paths) async {
     if (paths == null || paths.isEmpty || _handling) return;
     _handling = true;
+    // Post-frame + frame programado: sin scheduleFrame el
+    // callback podría no ejecutarse nunca en una pantalla quieta.
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       if (!mounted) {
         _handling = false;
@@ -283,6 +287,7 @@ class _WhatsAppWatchScreenState extends State<WhatsAppWatchScreen> {
       }
       if (mounted) setState(() {});
     });
+    WidgetsBinding.instance.scheduleFrame();
   }
 
   @override

@@ -79,6 +79,7 @@ class _MauriAppState extends State<MauriApp> with WidgetsBindingObserver {
           builder: (_) => WhatsAppWatchScreen(
               autoHandle: true, autoHandlePath: req.path)));
     });
+    WidgetsBinding.instance.scheduleFrame();
   }
 
   @override

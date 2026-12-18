@@ -112,7 +112,8 @@ void main() {
     await pumpScreen(tester, autoHandle: true);
 
     expect(find.text('Archivo nuevo de WhatsApp'), findsNothing);
-    expect(find.text('Esperando dónde guardarlos'), findsOneWidget);
+    // SectionTitle muestra el título en mayúsculas.
+    expect(find.text('ESPERANDO DÓNDE GUARDARLOS'), findsOneWidget);
     expect(find.text('contrato.pdf'), findsOneWidget);
     expect(find.text('foto.jpg'), findsOneWidget);
     // Un botón «Guardar en…» por archivo pendiente.
