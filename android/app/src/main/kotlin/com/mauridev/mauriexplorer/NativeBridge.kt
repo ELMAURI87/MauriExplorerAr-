@@ -79,6 +79,133 @@ object NativeBridge {
     waOpenConsumedSeq = waOpenSeq
     return mapOf("seq" to waOpenSeq, "path" to waOpenPath)
   }
+  /// Canal nativo -> Dart de apertura desde otra app (v2.0.28):
+  /// avisa de que hay una petición VIEW/SEND que recoger.
+  var incomingControl: MethodChannel? = null
+  /// Petición de apertura desde otra app (v2.0.28): Mauricio toca
+  /// un PDF en WhatsApp, elige MauriExplorerAr en el menú «Abrir
+  /// con» y la app debe abrirlo en su visor con «Guardar en…».
+  /// Igual que waOpen (v2.0.27): se guarda con secuencia y Dart
+  /// la recoge (pull) al arrancar, al volver a primer plano y
+  /// cuando el canal avisa, para que ninguna apertura se pierda
+  /// con la actividad destruida o el canal sin oyente.
+  @Volatile private var incomingSeq = 0
+  @Volatile private var incomingConsumedSeq = 0
+  @Volatile private var incomingRequest: Map<String, Any?>? = null
+
+  fun recordIncomingIntent(intent: Intent) {
+    val action = intent.action ?: return
+    if (action != Intent.ACTION_VIEW &&
+        action != Intent.ACTION_SEND &&
+        action != Intent.ACTION_SEND_MULTIPLE) return
+    val uris = mutableListOf<Uri>()
+    try {
+      if (action == Intent.ACTION_VIEW) intent.data?.let { uris.add(it) }
+      @Suppress("DEPRECATION")
+      intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)?.let { uris.add(it) }
+      @Suppress("DEPRECATION")
+      intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)
+        ?.forEach { uris.add(it) }
+    } catch (_: Exception) {}
+    if (uris.isEmpty()) return
+    val isView = action == Intent.ACTION_VIEW
+    val mimeHint = intent.type
+    // La copia se hace en segundo plano (un PDF grande no debe
+    // congelar la apertura) y por streaming, sin cargar el
+    // archivo entero en memoria.
+    Thread {
+      val items = mutableListOf<Map<String, Any?>>()
+      for (uri in uris) {
+        try { copyIncoming(uri, isView, mimeHint)?.let { items.add(it) } }
+        catch (_: Exception) {}
+      }
+      if (items.isEmpty()) return@Thread
+      incomingSeq++
+      incomingRequest = mapOf(
+        "seq" to incomingSeq,
+        "action" to if (isView) "view" else "send",
+        "items" to items)
+      Handler(Looper.getMainLooper()).post {
+        incomingControl?.invokeMethod("incomingOpen", null)
+      }
+    }.start()
+  }
+
+  fun takeIncomingOpen(): Map<String, Any?>? {
+    if (incomingSeq <= incomingConsumedSeq) return null
+    incomingConsumedSeq = incomingSeq
+    return incomingRequest
+  }
+
+  private fun incomingExtForMime(mime: String?): String? = when (mime) {
+    "application/pdf" -> "pdf"
+    "image/jpeg" -> "jpg"
+    "image/png" -> "png"
+    "image/gif" -> "gif"
+    "image/webp" -> "webp"
+    "video/mp4" -> "mp4"
+    "audio/mpeg" -> "mp3"
+    "audio/ogg" -> "ogg"
+    "text/plain" -> "txt"
+    "application/zip" -> "zip"
+    "application/vnd.android.package-archive" -> "apk"
+    else -> null
+  }
+
+  /// Copia un Uri entrante a una ruta real legible por la app:
+  /// VIEW va a la caché de «abiertos» (solo se está viendo; el
+  /// original queda intacto en WhatsApp y «Guardar en…» hace la
+  /// copia definitiva donde Mauricio elija); SEND va a
+  /// Descargas/MauriExplorerAr/Recibidos, como siempre.
+  /// Devuelve {path, name, mime, size} o null si no se pudo leer.
+  private fun copyIncoming(uri: Uri, isView: Boolean,
+      mimeHint: String?): Map<String, Any?>? {
+    var name = "archivo"
+    var mime = try { appContext.contentResolver.getType(uri) } catch (_: Exception) { null }
+    if (mime.isNullOrBlank()) mime = mimeHint
+    try {
+      appContext.contentResolver.query(uri, null, null, null, null)?.use { c ->
+        val idx = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+        if (idx >= 0 && c.moveToFirst()) c.getString(idx)?.let { name = it }
+      }
+    } catch (_: Exception) {}
+    if (name == "archivo") {
+      uri.lastPathSegment?.substringAfterLast('/')?.let {
+        if (it.isNotBlank()) name = it }
+    }
+    name = name.replace(Regex("[/\\\\]"), "_").trim()
+    if (name.isEmpty() || name == "." || name == "..") name = "archivo"
+    if (!name.contains('.')) {
+      incomingExtForMime(mime)?.let { name = "$name.$it" }
+    }
+    val dir = if (isView) File(appContext.cacheDir, "abiertos").apply { mkdirs() }
+      else File(Environment.getExternalStorageDirectory(),
+        "Download/MauriExplorerAr/Recibidos").apply { mkdirs() }
+    var dest = File(dir, name)
+    var n = 1
+    while (dest.exists()) {
+      val dot = name.lastIndexOf('.')
+      dest = if (dot > 0) File(dir, "${name.substring(0, dot)} ($n)${name.substring(dot)}")
+             else File(dir, "$name ($n)")
+      n++
+    }
+    val input = if (uri.scheme == "file") {
+      val src = File(uri.path ?: return null)
+      if (!src.isFile) return null
+      src.inputStream()
+    } else {
+      appContext.contentResolver.openInputStream(uri) ?: return null
+    }
+    input.use { i ->
+      dest.outputStream().use { o -> i.copyTo(o, 64 * 1024) }
+    }
+    if (!dest.isFile) return null
+    return mapOf(
+      "path" to dest.absolutePath,
+      "name" to name,
+      "mime" to mime,
+      "size" to dest.length())
+  }
   private var multicastLock: WifiManager.MulticastLock? = null
 
   fun attachActivity(a: Activity) { activityRef = WeakReference(a) }
@@ -104,6 +231,8 @@ object NativeBridge {
       engine.dartExecutor.binaryMessenger, "mauriexplorer/server_control")
     waControl = MethodChannel(
       engine.dartExecutor.binaryMessenger, "mauriexplorer/wa_control")
+    incomingControl = MethodChannel(
+      engine.dartExecutor.binaryMessenger, "mauriexplorer/incoming_control")
     registerChannels(engine)
   }
 
@@ -401,6 +530,12 @@ object NativeBridge {
             val out = try { copySharedFiles() } catch (e: Exception) { emptyList() }
             Handler(Looper.getMainLooper()).post { result.success(out) }
           }.start()
+        }
+        // Apertura desde otra app (v2.0.28): petición VIEW/SEND
+        // guardada por recordIncomingIntent; Dart la recoge una
+        // sola vez por secuencia y abre el visor que corresponda.
+        "takeIncomingOpen" -> {
+          result.success(takeIncomingOpen())
         }
         // Servidor explorable persistente (v2.0.19): Dart empuja el
         // estado a la notificación y guarda el interruptor para que

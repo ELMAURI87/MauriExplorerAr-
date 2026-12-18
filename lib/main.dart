@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'data/services.dart';
 import 'data/whatsapp_watch.dart';
+import 'data/incoming_open.dart';
 import 'domain/models.dart';
 import 'ui/theme.dart';
 import 'ui/explorer.dart';
@@ -13,6 +14,7 @@ import 'ui/search.dart';
 import 'ui/browser.dart';
 import 'ui/duplicates.dart';
 import 'ui/whatsapp_watch.dart';
+import 'ui/incoming_open.dart';
 
 // MauriExplorerAr · Home "explorador oscuro eléctrico"
 // By Mauricio Flores
@@ -29,6 +31,10 @@ void main() {
   // v2.0.26: la vigilancia de descargas de WhatsApp también vuelve
   // sola si quedó encendida.
   WhatsAppWatch.instance.restore();
+  // v2.0.28: apertura de archivos desde otras apps (p. ej. un PDF
+  // de WhatsApp elegido en «Abrir con»): se registra el canal y
+  // se recoge cualquier petición ya guardada en nativo.
+  IncomingOpen.instance.register();
 }
 
 class MauriApp extends StatefulWidget {
@@ -51,12 +57,14 @@ class _MauriAppState extends State<MauriApp> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     WhatsAppWatch.instance.openRequest.addListener(_onWaOpen);
+    IncomingOpen.instance.request.addListener(_onIncoming);
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     WhatsAppWatch.instance.openRequest.removeListener(_onWaOpen);
+    IncomingOpen.instance.request.removeListener(_onIncoming);
     super.dispose();
   }
 
@@ -64,7 +72,22 @@ class _MauriAppState extends State<MauriApp> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       WhatsAppWatch.instance.pullOpenRequest();
+      IncomingOpen.instance.pull();
     }
+  }
+
+  /// Apertura desde otra app (v2.0.28): el PDF (o imagen, vídeo…)
+  /// se abre en su visor con «Guardar en…», con la app cerrada,
+  /// en segundo plano o abierta en cualquier pantalla.
+  void _onIncoming() {
+    final req = IncomingOpen.instance.request.value;
+    if (req == null) return;
+    IncomingOpen.instance.consume();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final ctx = _navKey.currentContext;
+      if (ctx != null) handleIncomingRequest(ctx, req);
+    });
+    WidgetsBinding.instance.scheduleFrame();
   }
 
   void _onWaOpen() {
@@ -125,7 +148,6 @@ class _HomeScreenState extends State<HomeScreen> {
   bool _granted = true;
   List<VolumeInfo> _volumes = const [];
   StreamSubscription<List<VolumeInfo>>? _volSub;
-  List<String> _shared = [];
   int _total = 0, _available = 0; // bytes reales vía StatFs (nativo)
 
   List<VolumeInfo> get _externalVolumes =>
@@ -156,7 +178,9 @@ class _HomeScreenState extends State<HomeScreen> {
     try {
       _granted = await Native.hasAllFiles();
       _volumes = await Native.storageVolumes();
-      _shared = await Native.sharedFiles();
+      // v2.0.28: los archivos que llegan desde otras apps los
+      // atiende el manejador global de MauriApp (visor con
+      // «Guardar en…» o aviso de recibidos), ya no esta pantalla.
     } catch (_) {}
     await _loadStorage();
     if (mounted) setState(() {});
@@ -385,24 +409,22 @@ class _HomeScreenState extends State<HomeScreen> {
                   ),
                 ),
               ],
-              if (_shared.isNotEmpty) ...[
-                const SizedBox(height: 14),
-                ElectricCard(
-                  accent: kGreen,
-                  onTap: () => _open(const _Category(
-                      'Recibidos', 'Compartidos con MauriExplorerAr',
-                      Icons.download, kGreen,
-                      '$_root/Download/MauriExplorerAr/Recibidos')),
-                  child: Row(children: [
-                    const OrbIcon3D(icon: Icons.download, color: kGreen, size: 44),
-                    const SizedBox(width: 12),
-                    Expanded(child: Text(
-                        '${_shared.length} archivo(s) recibido(s) en Descargas/MauriExplorerAr/Recibidos',
-                        style: const TextStyle(fontWeight: FontWeight.w700))),
-                    const Icon(Icons.chevron_right, color: kGreen),
-                  ]),
-                ),
-              ],
+              const SizedBox(height: 14),
+              ElectricCard(
+                accent: kGreen,
+                onTap: () => _open(const _Category(
+                    'Recibidos', 'Compartidos con MauriExplorerAr',
+                    Icons.download, kGreen,
+                    '$_root/Download/MauriExplorerAr/Recibidos')),
+                child: const Row(children: [
+                  OrbIcon3D(icon: Icons.download, color: kGreen, size: 44),
+                  SizedBox(width: 12),
+                  Expanded(child: Text(
+                      'Recibidos: archivos compartidos con MauriExplorerAr',
+                      style: TextStyle(fontWeight: FontWeight.w700))),
+                  Icon(Icons.chevron_right, color: kGreen),
+                ]),
+              ),
               AnimatedSwitcher(
                 duration: const Duration(milliseconds: 280),
                 child: switch (_tab) {

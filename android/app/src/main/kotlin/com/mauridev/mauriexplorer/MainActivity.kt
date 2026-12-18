@@ -33,6 +33,10 @@ class MainActivity : FlutterActivity() {
     // el extra se consume aquí igual que en onNewIntent. Antes
     // onCreate no lo miraba y la app se abría sin diálogo.
     handleWaOpenIntent(intent)
+    // v2.0.28: abrir un archivo desde otra app (VIEW/SEND, p. ej.
+    // un PDF de WhatsApp elegido en «Abrir con»): se registra la
+    // petición en onCreate igual que en onNewIntent.
+    NativeBridge.recordIncomingIntent(intent)
   }
 
   private fun handleWaOpenIntent(intent: Intent) {
@@ -58,6 +62,8 @@ class MainActivity : FlutterActivity() {
     // se guarda la petición (con el archivo señalado) y Dart la
     // recoge para abrir el diálogo de guardar (v2.0.27).
     handleWaOpenIntent(intent)
+    // Apertura desde otra app con la app ya abierta (v2.0.28).
+    NativeBridge.recordIncomingIntent(intent)
   }
 
   override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {

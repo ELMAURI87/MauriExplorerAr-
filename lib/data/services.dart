@@ -55,6 +55,18 @@ class Native {
   }
   static Future<void> requestMediaPermissions() => _c.invokeMethod('requestMediaPermissions');
   static Future<List<String>> sharedFiles() async => (await _c.invokeMethod<List>('sharedFiles'))?.cast<String>() ?? [];
+
+  /// Petición de apertura desde otra app (v2.0.28): el lado
+  /// nativo copia el archivo entrante (VIEW a la caché de
+  /// abiertos, SEND a Recibidos) y guarda la petición; aquí se
+  /// recoge una sola vez por secuencia. Null si no hay ninguna.
+  static Future<Map<String, dynamic>?> takeIncomingOpen() async {
+    try {
+      return await _c.invokeMapMethod<String, dynamic>('takeIncomingOpen');
+    } catch (_) {
+      return null;
+    }
+  }
   /// Miniatura real (JPEG) de vídeo/PDF/documento/audio/APK, con caché
   /// en disco nativa. Null si no se puede generar.
   static Future<Uint8List?> thumbnail(String path) async =>

@@ -655,3 +655,45 @@ versión encima de la anterior sin desinstalar y sin perder datos.
   sección abierta) y resolveWaOpenPaths en
   test/whatsapp_watch_test.dart.
 - Versión 2.0.27+2029. Misma firma estable de siempre.
+
+## v2.0.28 (2026-12-18) — abrir PDF desde WhatsApp con «Guardar en…»
+- Petición de Mauricio: si toca un PDF en WhatsApp, le da a
+  abrir, Android muestra el menú nativo «Abrir con» y elige
+  MauriExplorerAr, la app debe detectar que es un PDF, abrirlo
+  en su visor y tener la opción de guardar.
+- Manifiesto: filtros VIEW explícitos por tipo (application/pdf
+  primero; image/video/audio/text; comprimidos y APK; y */*
+  para el resto, que ofrece guardar), esquemas content/file.
+  La app aparece como «MauriExplorerAr» en el selector.
+- Nativo (NativeBridge.recordIncomingIntent, consumido en
+  onCreate y onNewIntent): VIEW copia el Uri por streaming a
+  cacheDir/abiertos (el original de WhatsApp no se toca); SEND
+  sigue copiando a Descargas/MauriExplorerAr/Recibidos. Nombre
+  real y tamaño desde OpenableColumns, extensión desde el MIME
+  si el nombre no la trae, nombre único sin sobrescribir. La
+  petición se guarda con secuencia y Dart la recoge (pull:
+  takeIncomingOpen) al arrancar, al volver a primer plano y
+  cuando el canal mauriexplorer/incoming_control avisa — mismo
+  patrón que v2.0.27, para no perder aperturas con la actividad
+  destruida.
+- Dart: lógica pura en lib/domain/incoming_open.dart
+  (classifyIncoming por MIME/extensión, sanitizeIncomingName,
+  uniqueFileName/planSaveCopy sin sobrescribir, routeIncoming)
+  y manejador global en MauriApp (lib/ui/incoming_open.dart):
+  un archivo mostrable abre su visor (PDF, imagen, vídeo,
+  audio, texto, comprimido, APK); un desconocido abierto con
+  VIEW ofrece el diálogo de guardar; compartidos múltiples o
+  desconocidos quedan en Recibidos con aviso y botón Ver.
+- Visores: el PDF abierto desde fuera lleva barra visible
+  «Guardar en…» + «Compartir»; desde dentro, «Guardar una
+  copia en…» en la barra superior. Imagen/vídeo/audio/texto
+  externos ganan la misma acción (texto externo en solo
+  lectura). Guardar: selector de carpeta completo
+  (pickFolder), copia por streaming con progreso y cancelación,
+  sufijo si el nombre ya existe (avisado, nunca sobrescribe en
+  silencio) y confirmación con la ruta y «Abrir carpeta».
+- Pruebas: test/incoming_open_test.dart (clasificación PDF por
+  MIME/extensión, nombre seguro, colisión de nombres, rutas
+  VIEW/SEND). Honestidad: la aparición en el menú de Android y
+  el flujo desde WhatsApp los confirma Mauricio en su teléfono.
+- Versión 2.0.28+2030. Misma firma estable de siempre.

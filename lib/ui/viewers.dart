@@ -4,10 +4,14 @@ import 'package:flutter/material.dart';
 import 'package:video_player/video_player.dart';
 import 'package:audioplayers/audioplayers.dart';
 import 'package:pdfx/pdfx.dart';
+import 'package:share_plus/share_plus.dart';
 import '../domain/models.dart'; import '../data/services.dart'; import 'theme.dart';
+import 'incoming_open.dart';
 
 class ImageViewer extends StatefulWidget { final List<FileItem> items; final int index;
-  const ImageViewer({super.key, required this.items, required this.index});
+  /// Abierto desde otra app (v2.0.28): muestra «Guardar en…».
+  final bool external;
+  const ImageViewer({super.key, required this.items, required this.index, this.external=false});
   @override State<ImageViewer> createState()=>_IV(); }
 class _IV extends State<ImageViewer> { late PageController pc; int turns=0; late int cur;
   @override void initState(){ super.initState();
@@ -18,6 +22,8 @@ class _IV extends State<ImageViewer> { late PageController pc; int turns=0; late
     pc.animateToPage(n, duration:const Duration(milliseconds:250), curve:Curves.easeOut); }
   @override Widget build(BuildContext c)=>Scaffold(appBar:AppBar(title:Text(widget.items.isEmpty?'Imagen':widget.items[cur].name),
     actions:[
+      if(widget.external && widget.items.isNotEmpty) SaveCopyAction(item:widget.items[cur], external:true),
+      if(widget.external && widget.items.isNotEmpty) ShareAction(item:widget.items[cur]),
       IconButton(icon:const Icon(Icons.chevron_left), tooltip:'Anterior', onPressed:cur>0?()=>_go(-1):null),
       IconButton(icon:const Icon(Icons.chevron_right), tooltip:'Siguiente', onPressed:cur<widget.items.length-1?()=>_go(1):null),
       IconButton(icon:const Icon(Icons.rotate_right), tooltip:'Girar', autofocus:true, onPressed:()=>setState(()=>turns++))]),
@@ -35,7 +41,10 @@ class _IV extends State<ImageViewer> { late PageController pc; int turns=0; late
                 if(mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Ninguna app puede abrir esta imagen'))); } }),
           ]))))))); }
 
-class VideoViewer extends StatefulWidget { final FileItem item; const VideoViewer({super.key, required this.item});
+class VideoViewer extends StatefulWidget { final FileItem item;
+  /// Abierto desde otra app (v2.0.28): muestra «Guardar en…».
+  final bool external;
+  const VideoViewer({super.key, required this.item, this.external=false});
   @override State<VideoViewer> createState()=>_VV(); }
 class _VV extends State<VideoViewer> { late VideoPlayerController vc; double speed=1; String? err;
   @override void initState(){ super.initState(); vc=VideoPlayerController.file(File(widget.item.path))
@@ -43,7 +52,9 @@ class _VV extends State<VideoViewer> { late VideoPlayerController vc; double spe
       .catchError((e){ if(mounted) setState(()=>err='$e'); });
     vc.addListener((){ if(mounted){ if(vc.value.hasError && err==null) err=vc.value.errorDescription; setState((){}); } }); }
   @override void dispose(){ vc.dispose(); super.dispose(); }
-  @override Widget build(BuildContext c)=>Scaffold(appBar:AppBar(title:Text(widget.item.name)),
+  @override Widget build(BuildContext c)=>Scaffold(appBar:AppBar(title:Text(widget.item.name),
+    actions:[ if(widget.external) SaveCopyAction(item:widget.item, external:true),
+      if(widget.external) ShareAction(item:widget.item) ]),
     body: err!=null ? Center(child: Padding(padding:const EdgeInsets.all(24),
         child: Column(mainAxisSize:MainAxisSize.min, children:[
           const Icon(Icons.error_outline, size:56, color:kRed), const SizedBox(height:12),
@@ -69,7 +80,9 @@ class _VV extends State<VideoViewer> { late VideoPlayerController vc; double spe
       ])])); }
 
 class AudioViewer extends StatefulWidget { final List<FileItem> items; final int index;
-  const AudioViewer({super.key, required this.items, required this.index});
+  /// Abierto desde otra app (v2.0.28): muestra «Guardar en…».
+  final bool external;
+  const AudioViewer({super.key, required this.items, required this.index, this.external=false});
   @override State<AudioViewer> createState()=>_AV(); }
 class _AV extends State<AudioViewer> { final player=AudioPlayer(); late int i; bool playing=false; Duration pos=Duration.zero, dur=Duration.zero;
   @override void initState(){ super.initState();
@@ -85,7 +98,9 @@ class _AV extends State<AudioViewer> { final player=AudioPlayer(); late int i; b
     catch(e){ if(mounted) setState((){ playing=false; err='No se pudo reproducir: $e'; }); } }
   void _next(){ if(i<widget.items.length-1){ i++; _play(); } else if(mounted) setState(()=>playing=false); }
   @override void dispose(){ player.dispose(); super.dispose(); }
-  @override Widget build(BuildContext c)=>Scaffold(appBar:AppBar(title:const Text('Audio')),
+  @override Widget build(BuildContext c)=>Scaffold(appBar:AppBar(title:const Text('Audio'),
+    actions:[ if(widget.external && widget.items.isNotEmpty) SaveCopyAction(item:widget.items[i], external:true),
+      if(widget.external && widget.items.isNotEmpty) ShareAction(item:widget.items[i]) ]),
     body: Column(mainAxisAlignment:MainAxisAlignment.center, children:[
       const Icon(Icons.music_note, size:110, color:kCyan),
       Text(widget.items.isEmpty?'Sin audios':widget.items[i].name, textAlign:TextAlign.center, style:const TextStyle(fontSize:20, fontWeight:FontWeight.bold)),
@@ -100,7 +115,13 @@ class _AV extends State<AudioViewer> { final player=AudioPlayer(); late int i; b
         IconButton(icon:const Icon(Icons.skip_next, size:38), onPressed:_next),
       ])])); }
 
-class PdfViewer extends StatefulWidget { final FileItem item; const PdfViewer({super.key, required this.item});
+class PdfViewer extends StatefulWidget { final FileItem item;
+  /// Abierto desde otra app (v2.0.28, p. ej. un PDF de WhatsApp
+  /// elegido en «Abrir con»): barra visible «Guardar en…» para
+  /// guardarlo donde Mauricio elija. Desde dentro de la app la
+  /// misma acción actúa como «Guardar una copia en…».
+  final bool external;
+  const PdfViewer({super.key, required this.item, this.external=false});
   @override State<PdfViewer> createState()=>_PV(); }
 class _PV extends State<PdfViewer> { late PdfControllerPinch pc; int page=1, total=0; String? err;
   @override void initState(){ super.initState();
@@ -110,6 +131,8 @@ class _PV extends State<PdfViewer> { late PdfControllerPinch pc; int page=1, tot
   @override void dispose(){ pc.dispose(); super.dispose(); }
   @override Widget build(BuildContext c)=>Scaffold(appBar:AppBar(title:Text(widget.item.name),
     actions:[
+      if(!widget.external) SaveCopyAction(item:widget.item),
+      if(!widget.external) ShareAction(item:widget.item),
       IconButton(icon:const Icon(Icons.chevron_left), tooltip:'Página anterior',
         onPressed: page>1 ? ()=>pc.previousPage(duration:const Duration(milliseconds:250), curve:Curves.easeOut) : null),
       IconButton(icon:const Icon(Icons.chevron_right), tooltip:'Página siguiente', autofocus:true,
@@ -122,9 +145,24 @@ class _PV extends State<PdfViewer> { late PdfControllerPinch pc; int page=1, tot
           const SizedBox(height:8), Text(err!, style:const TextStyle(color:Colors.white54, fontSize:12), textAlign:TextAlign.center)])))
       : PdfViewPinch(controller:pc,
         onDocumentLoaded:(d){ if(mounted) setState(()=>total=d.pagesCount); },
-        onPageChanged:(p){ if(mounted) setState(()=>page=p); })); }
+        onPageChanged:(p){ if(mounted) setState(()=>page=p); }),
+    bottomNavigationBar: widget.external ? SafeArea(child: Padding(
+      padding:const EdgeInsets.fromLTRB(16,8,16,12),
+      child: Row(children:[
+        Expanded(child: FilledButton.icon(icon:const Icon(Icons.save_alt),
+          label:const Text('Guardar en…'),
+          onPressed:()=>saveCopyFlow(context, widget.item))),
+        const SizedBox(width:12),
+        OutlinedButton.icon(icon:const Icon(Icons.share),
+          label:const Text('Compartir'),
+          onPressed:()=>Share.shareXFiles([XFile(widget.item.path)])),
+      ]))) : null); }
 
-class TextViewer extends StatefulWidget { final FileItem item; const TextViewer({super.key, required this.item});
+class TextViewer extends StatefulWidget { final FileItem item;
+  /// Abierto desde otra app (v2.0.28): solo lectura y
+  /// «Guardar en…» en vez de guardar encima de la copia temporal.
+  final bool external;
+  const TextViewer({super.key, required this.item, this.external=false});
   @override State<TextViewer> createState()=>_TV(); }
 class _TV extends State<TextViewer> { final ctrl=TextEditingController(); bool loaded=false, readOk=false, dirty=false;
   bool truncated=false;
@@ -159,12 +197,14 @@ class _TV extends State<TextViewer> { final ctrl=TextEditingController(); bool l
           FilledButton(onPressed:()=>Navigator.pop(c2,true), child:const Text('Salir'))]));
       if(ok==true && mounted) Navigator.pop(c); },
     child: Scaffold(appBar:AppBar(title:Text('${widget.item.name}${dirty?' *':''}'), actions:[
-      IconButton(icon:const Icon(Icons.save), tooltip:'Guardar', onPressed: readOk ? _save : null)]),
+      if(widget.external) SaveCopyAction(item:widget.item, external:true),
+      if(widget.external) ShareAction(item:widget.item),
+      if(!widget.external) IconButton(icon:const Icon(Icons.save), tooltip:'Guardar', onPressed: readOk ? _save : null)]),
     body: loaded ? Column(children:[
       if(truncated) Container(width:double.infinity, color:kCard2, padding:const EdgeInsets.all(10),
         child:const Text('Archivo grande: se muestra solo el principio en solo lectura. Ábrelo con otra app para verlo entero.', style:TextStyle(color:kGold))),
       Expanded(child: Padding(padding:const EdgeInsets.all(12),
-      child: TextField(controller:ctrl, maxLines:null, expands:true, readOnly:!readOk,
+      child: TextField(controller:ctrl, maxLines:null, expands:true, readOnly:!readOk || widget.external,
         style:const TextStyle(fontFamily:'monospace', fontSize:14),
         decoration:const InputDecoration(border:OutlineInputBorder()))))]) : const Center(child:CircularProgressIndicator()))); }
 
