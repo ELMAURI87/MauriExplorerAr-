@@ -144,6 +144,27 @@ class WaHistoryEntry {
       );
 }
 
+/// Petición de apertura llegada al tocar la notificación de una
+/// descarga (v2.0.27). [seq] crece con cada toque para consumir
+/// cada petición una sola vez; [path] es el archivo pendiente que
+/// la notificación señala (null = abrir la lista de pendientes).
+class WaOpenRequest {
+  final int seq;
+  final String? path;
+  const WaOpenRequest(this.seq, this.path);
+}
+
+/// Qué tratar al abrir desde la notificación: con [WaOpenRequest]
+/// que señala un archivo aún pendiente, el diálogo de guardar para
+/// ese archivo primero y el resto detrás; sin archivo señalado (o
+/// ya tratado), la lista de pendientes sin diálogo automático.
+/// Devuelve las rutas del diálogo en orden, o null para la lista.
+List<String>? resolveWaOpenPaths(WaOpenRequest req, List<String> pending) {
+  final p = req.path;
+  if (p == null || !pending.contains(p)) return null;
+  return [p, ...pending.where((e) => e != p)];
+}
+
 /// ¿Se puede deshacer esta entrada? Solo movimientos no deshechos
 /// cuyo archivo sigue en su destino.
 bool canUndo(WaHistoryEntry e, bool destExists) =>

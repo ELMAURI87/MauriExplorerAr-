@@ -160,4 +160,33 @@ void main() {
       expect(waTypeLabel(''), 'Archivo');
     });
   });
+
+  // Regresión v2.0.27: tocar la notificación abría la app sin
+  // diálogo. La petición de apertura ahora señala el archivo y
+  // se resuelve así: con archivo pendiente, diálogo para ese
+  // archivo primero; sin archivo, lista de pendientes.
+  group('resolveWaOpenPaths (apertura desde la notificación)', () {
+    const pending = ['/wa/a.pdf', '/wa/b.jpg', '/wa/c.mp4'];
+
+    test('con archivo señalado: diálogo para ese primero y el resto detrás',
+        () {
+      final out = resolveWaOpenPaths(const WaOpenRequest(3, '/wa/b.jpg'), pending);
+      expect(out, ['/wa/b.jpg', '/wa/a.pdf', '/wa/c.mp4']);
+    });
+
+    test('sin archivo señalado: lista de pendientes (null)', () {
+      expect(resolveWaOpenPaths(const WaOpenRequest(4, null), pending), isNull);
+    });
+
+    test('archivo señalado ya tratado: lista, sin diálogo fantasma', () {
+      expect(
+          resolveWaOpenPaths(const WaOpenRequest(5, '/wa/ya-no.pdf'), pending),
+          isNull);
+    });
+
+    test('sin pendientes: nada que tratar', () {
+      expect(resolveWaOpenPaths(const WaOpenRequest(6, '/wa/a.pdf'), const []),
+          isNull);
+    });
+  });
 }

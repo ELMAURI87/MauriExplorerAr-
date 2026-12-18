@@ -58,6 +58,27 @@ object NativeBridge {
   /// Canal nativo -> Dart de la vigilancia de WhatsApp (v2.0.26):
   /// abrir el diálogo de guardar y aplicar «Dejar donde está».
   var waControl: MethodChannel? = null
+  /// Petición de apertura al tocar la notificación de WhatsApp
+  /// (v2.0.27): se guarda aquí con secuencia y Dart la recoge
+  /// (pull). Antes solo se empujaba por el canal en onNewIntent y
+  /// se comprobaba una vez en el arranque: con la actividad
+  /// destruida, tocar el aviso recreaba la actividad por onCreate
+  /// y nadie consumía el extra — la app se abría sin diálogo.
+  private var waOpenSeq = 0
+  private var waOpenConsumedSeq = 0
+  private var waOpenPath: String? = null
+
+  fun recordWaOpen(path: String?) {
+    waOpenSeq++
+    waOpenPath = path
+    waControl?.invokeMethod("waOpen", null)
+  }
+
+  fun takeWaOpenRequest(): Map<String, Any?>? {
+    if (waOpenSeq <= waOpenConsumedSeq) return null
+    waOpenConsumedSeq = waOpenSeq
+    return mapOf("seq" to waOpenSeq, "path" to waOpenPath)
+  }
   private var multicastLock: WifiManager.MulticastLock? = null
 
   fun attachActivity(a: Activity) { activityRef = WeakReference(a) }
@@ -435,13 +456,11 @@ object NativeBridge {
         "waDismissed" -> {
           result.success(WhatsAppWatcher.takeDismissed(appContext))
         }
-        // ¿La app se abrió tocando la notificación de WhatsApp?
-        // Se consume el extra para no repetir la apertura.
-        "waOpenedFromNotification" -> {
-          val i = currentIntent
-          val opened = i?.getBooleanExtra(WhatsAppWatcher.EXTRA_WA_OPEN, false) == true
-          if (opened) i?.removeExtra(WhatsAppWatcher.EXTRA_WA_OPEN)
-          result.success(opened)
+        // Petición de apertura guardada al tocar la notificación
+        // de WhatsApp (v2.0.27): Dart la recoge una sola vez por
+        // secuencia; null si no hay ninguna nueva.
+        "waTakeOpenRequest" -> {
+          result.success(takeWaOpenRequest())
         }
         else -> result.notImplemented()
       }

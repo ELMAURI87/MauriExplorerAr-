@@ -207,23 +207,49 @@ class _SaveDialogState extends State<_SaveDialog> {
 /// Pantalla de la sección: interruptor, permiso, pendientes,
 /// reglas e historial.
 class WhatsAppWatchScreen extends StatefulWidget {
-  /// Al abrir desde la notificación, trata el primer pendiente.
+  /// Al abrir desde la notificación: con [autoHandlePath] se abre
+  /// directamente el diálogo de guardar de ese archivo; sin él se
+  /// muestra la lista de pendientes (v2.0.27).
   final bool autoHandle;
-  const WhatsAppWatchScreen({super.key, this.autoHandle = false});
+  final String? autoHandlePath;
+  const WhatsAppWatchScreen(
+      {super.key, this.autoHandle = false, this.autoHandlePath});
   @override
   State<WhatsAppWatchScreen> createState() => _WhatsAppWatchScreenState();
+
+  /// Hay una pantalla de la sección montada: el manejador global
+  /// le deja a ella atender la petición de apertura.
+  static bool isOpen = false;
 }
 
 class _WhatsAppWatchScreenState extends State<WhatsAppWatchScreen> {
   final _wa = WhatsAppWatch.instance;
   bool _granted = true;
   List<String> _dirs = const [];
-  bool _autoDone = false;
+  bool _handling = false;
 
   @override
   void initState() {
     super.initState();
+    WhatsAppWatchScreen.isOpen = true;
+    _wa.openRequest.addListener(_onOpenRequest);
     _refresh();
+  }
+
+  @override
+  void dispose() {
+    _wa.openRequest.removeListener(_onOpenRequest);
+    WhatsAppWatchScreen.isOpen = false;
+    super.dispose();
+  }
+
+  /// Toque en la notificación con la sección ya abierta: atender
+  /// la petición aquí mismo, sin apilar otra pantalla.
+  void _onOpenRequest() {
+    final req = _wa.openRequest.value;
+    if (req == null || _handling) return;
+    _wa.consumeOpenRequest();
+    _handlePaths(domain.resolveWaOpenPaths(req, _wa.pending));
   }
 
   Future<void> _refresh() async {
@@ -232,14 +258,31 @@ class _WhatsAppWatchScreenState extends State<WhatsAppWatchScreen> {
     } catch (_) {}
     _dirs = await _wa.watchDirs();
     if (mounted) setState(() {});
-    if (widget.autoHandle && !_autoDone && _wa.pending.isNotEmpty) {
-      _autoDone = true;
-      WidgetsBinding.instance.addPostFrameCallback((_) async {
-        if (!mounted) return;
-        await showWaSaveDialog(context, List.of(_wa.pending));
-        if (mounted) setState(() {});
-      });
+    if (widget.autoHandle) {
+      final req =
+          domain.WaOpenRequest(0, widget.autoHandlePath);
+      _handlePaths(domain.resolveWaOpenPaths(req, _wa.pending));
     }
+  }
+
+  /// Abre el diálogo de guardar para [paths] (null = solo lista).
+  /// Si el diálogo se cierra sin elegir, los pendientes siguen
+  /// esperando y el aviso se vuelve a publicar.
+  Future<void> _handlePaths(List<String>? paths) async {
+    if (paths == null || paths.isEmpty || _handling) return;
+    _handling = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted) {
+        _handling = false;
+        return;
+      }
+      await showWaSaveDialog(context, paths);
+      _handling = false;
+      if (_wa.pending.isNotEmpty) {
+        await _wa.repostPendingNotification();
+      }
+      if (mounted) setState(() {});
+    });
   }
 
   @override
@@ -310,7 +353,9 @@ class _WhatsAppWatchScreenState extends State<WhatsAppWatchScreen> {
                   : 'Carpetas vigiladas: ${_dirs.length} (documentos, imágenes, vídeos, audios y notas de voz).',
               style: const TextStyle(color: Colors.white54, fontSize: 12.5),
             ),
-            if (_wa.on && _wa.pending.isNotEmpty) ...[
+            // Los pendientes se muestran siempre que los haya,
+            // aunque la vigilancia se haya apagado después.
+            if (_wa.pending.isNotEmpty) ...[
               const SectionTitle('Esperando dónde guardarlos'),
               for (final p in List.of(_wa.pending)) _pendingCard(p),
               const SizedBox(height: 8),
@@ -400,8 +445,14 @@ class _WhatsAppWatchScreenState extends State<WhatsAppWatchScreen> {
               ],
             ),
           ),
-          const Text('Guardar en…',
-              style: TextStyle(color: kCyan, fontWeight: FontWeight.w700)),
+          FilledButton.icon(
+            icon: const Icon(Icons.folder_open, size: 18),
+            label: const Text('Guardar en…'),
+            onPressed: () async {
+              await showWaSaveDialog(context, [path]);
+              if (mounted) setState(() {});
+            },
+          ),
         ]),
       ),
     );

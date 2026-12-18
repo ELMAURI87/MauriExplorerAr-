@@ -623,3 +623,35 @@ versión encima de la anterior sin desinstalar y sin perder datos.
   temporales). Honestidad: la detección en su teléfono real la
   confirma Mauricio.
 - Versión 2.0.26+2028. Misma firma estable de siempre.
+
+## v2.0.27 (2026-12-18) — el aviso de WhatsApp abre el diálogo de guardar
+- Fallo reportado por Mauricio en v2.0.26: al tocar el aviso de
+  una descarga «lo único que hace es abrir MauriExplorerAr», sin
+  preguntar dónde guardar. Causa raíz: el extra wa_open solo se
+  consumía en onNewIntent y en una comprobación única del
+  arranque (restore); con la actividad destruida (app cerrada de
+  recientes con el proceso vivo por el servicio), tocar el aviso
+  recreaba la actividad por onCreate, que nunca miraba el extra,
+  y la petición se perdía. Además la notificación no señalaba
+  qué archivo pendiente tratar y el oyente vivía en HomeScreen.
+- Corrección (cambio de enfoque, no parche): la notificación
+  lleva el archivo pendiente (extra wa_path); MainActivity
+  consume el extra en onCreate y en onNewIntent y guarda la
+  petición en NativeBridge con secuencia (recordWaOpen); Dart la
+  recoge con pull (waTakeOpenRequest) al arrancar, al volver a
+  primer plano y cuando el canal waOpen avisa — un mensaje de
+  canal perdido ya no deja la petición en el aire. Manejador
+  global en MauriApp (navigatorKey + observador de ciclo de
+  vida): con la sección cerrada la abre con el diálogo del
+  archivo señalado; con la sección abierta, ella atiende la
+  petición sin apilar pantallas. Sin archivo señalado se abre
+  la lista de pendientes (botón «Guardar en…» por archivo);
+  los pendientes se muestran aunque la vigilancia esté apagada;
+  «Ahora no» deja el pendiente sin tratar y el aviso se vuelve
+  a publicar.
+- Regresión: test/whatsapp_open_flow_test.dart (petición con
+  archivo -> diálogo de ese archivo; sin archivo -> lista;
+  «Ahora no» no trata el pendiente; petición en vivo con la
+  sección abierta) y resolveWaOpenPaths en
+  test/whatsapp_watch_test.dart.
+- Versión 2.0.27+2029. Misma firma estable de siempre.

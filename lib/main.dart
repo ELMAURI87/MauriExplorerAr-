@@ -31,13 +31,62 @@ void main() {
   WhatsAppWatch.instance.restore();
 }
 
-class MauriApp extends StatelessWidget {
+class MauriApp extends StatefulWidget {
   const MauriApp({super.key});
+  @override
+  State<MauriApp> createState() => _MauriAppState();
+}
+
+/// Manejador global de la apertura desde la notificación de
+/// WhatsApp (v2.0.27): vive sobre el Navigator, no en una
+/// pantalla concreta, así el diálogo de guardar aparece con la
+/// app cerrada, en segundo plano o abierta en cualquier pantalla.
+/// Al volver a primer plano se recoge la petición guardada en
+/// nativo (pull), por si el aviso del canal se perdió.
+class _MauriAppState extends State<MauriApp> with WidgetsBindingObserver {
+  final _navKey = GlobalKey<NavigatorState>();
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    WhatsAppWatch.instance.openRequest.addListener(_onWaOpen);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    WhatsAppWatch.instance.openRequest.removeListener(_onWaOpen);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      WhatsAppWatch.instance.pullOpenRequest();
+    }
+  }
+
+  void _onWaOpen() {
+    final req = WhatsAppWatch.instance.openRequest.value;
+    if (req == null) return;
+    // Si la sección ya está abierta, ella misma atiende la
+    // petición con su diálogo (sin apilar otra pantalla).
+    if (WhatsAppWatchScreen.isOpen) return;
+    WhatsAppWatch.instance.consumeOpenRequest();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _navKey.currentState?.push(MaterialPageRoute(
+          builder: (_) => WhatsAppWatchScreen(
+              autoHandle: true, autoHandlePath: req.path)));
+    });
+  }
+
   @override
   Widget build(BuildContext context) => MaterialApp(
         title: 'MauriExplorerAr',
         theme: mauriTheme(),
         debugShowCheckedModeBanner: false,
+        navigatorKey: _navKey,
         home: const HomeScreen(),
       );
 }
@@ -90,24 +139,13 @@ class _HomeScreenState extends State<HomeScreen> {
     _volSub = Native.volumeEvents.listen((vols) {
       if (mounted) setState(() => _volumes = vols);
     }, onError: (_) {});
-    // v2.0.26: toque en la notificación de WhatsApp -> abrir la
-    // sección y tratar el pendiente.
-    WhatsAppWatch.instance.openRequests.addListener(_openWhatsAppWatch);
-  }
-
-  void _openWhatsAppWatch() {
-    if (!mounted) return;
-    Navigator.push(
-        context,
-        MaterialPageRoute(
-            builder: (_) =>
-                const WhatsAppWatchScreen(autoHandle: true)));
+    // La apertura desde la notificación de WhatsApp la atiende el
+    // manejador global de MauriApp (v2.0.27), no esta pantalla.
   }
 
   @override
   void dispose() {
     _volSub?.cancel();
-    WhatsAppWatch.instance.openRequests.removeListener(_openWhatsAppWatch);
     super.dispose();
   }
 

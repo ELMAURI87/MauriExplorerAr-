@@ -1,4 +1,4 @@
-// MauriExplorerAr v2.0.26 — «Vigilar descargas de WhatsApp».
+// MauriExplorerAr v2.0.26/v2.0.27 — «Vigilar descargas de WhatsApp».
 //
 // Petición de Mauricio: detectar cuándo descarga un archivo o
 // documento de un chat de WhatsApp y que la app le pregunte dónde
@@ -41,8 +41,13 @@ class WhatsAppWatch {
   /// Cambia con cada novedad (pendientes, reglas, historial…).
   final ValueNotifier<int> tick = ValueNotifier(0);
 
-  /// La notificación pide abrir la sección (la UI escucha y navega).
-  final ValueNotifier<int> openRequests = ValueNotifier(0);
+  /// Petición de apertura al tocar la notificación (v2.0.27): la
+  /// UI global escucha y navega al diálogo de guardar. Se rellena
+  /// tirando del lado nativo (pull con secuencia), nunca empujando
+  /// a ciegas: un mensaje de canal perdido ya no deja la petición
+  /// en el aire cuando la actividad se recrea.
+  final ValueNotifier<WaOpenRequest?> openRequest = ValueNotifier(null);
+  int _lastOpenSeq = 0;
 
   bool on = false;
   bool restored = false;
@@ -83,13 +88,10 @@ class WhatsAppWatch {
       }
     } catch (_) {}
     if (on) await _arm();
-    // Apertura en frío tocando la notificación.
-    try {
-      final opened =
-          await _native.invokeMethod<bool>('waOpenedFromNotification') ??
-              false;
-      if (opened) openRequests.value++;
-    } catch (_) {}
+    // Apertura tocando la notificación: se tira de la petición
+    // guardada en nativo (vale en frío, con la actividad recreada
+    // y con la app ya abierta; la secuencia evita duplicarla).
+    await pullOpenRequest();
     _notify();
   }
 
@@ -97,7 +99,7 @@ class WhatsAppWatch {
     _control.setMethodCallHandler((call) async {
       switch (call.method) {
         case 'waOpen':
-          openRequests.value++;
+          await pullOpenRequest();
           return true;
         case 'waDismissed':
           await _applyDismissed();
@@ -106,6 +108,31 @@ class WhatsAppWatch {
       return null;
     });
   }
+
+  /// Recoge la petición de apertura que el lado nativo guardó al
+  /// tocar la notificación, si hay una nueva. La UI la llama al
+  /// arrancar y al volver a primer plano; el canal waOpen solo
+  /// avisa de que hay algo que recoger.
+  Future<void> pullOpenRequest() async {
+    try {
+      final r = await _native.invokeMapMethod<String, dynamic>(
+          'waTakeOpenRequest');
+      if (r == null) return;
+      final seq = (r['seq'] as num?)?.toInt() ?? 0;
+      if (seq <= _lastOpenSeq) return;
+      _lastOpenSeq = seq;
+      openRequest.value = WaOpenRequest(seq, r['path'] as String?);
+    } catch (_) {}
+  }
+
+  /// La UI ya atendió la petición: se limpia para no repetirla.
+  void consumeOpenRequest() {
+    if (openRequest.value != null) openRequest.value = null;
+  }
+
+  /// Vuelve a publicar el aviso de pendientes (p. ej. tras cerrar
+  /// el diálogo con «Ahora no»: el pendiente sigue esperando).
+  Future<void> repostPendingNotification() => _pushPendingNotification();
 
   // ── Encender / apagar ───────────────────────────────────────────
 

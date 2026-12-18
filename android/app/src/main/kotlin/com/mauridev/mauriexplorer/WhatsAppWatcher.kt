@@ -34,6 +34,9 @@ object WhatsAppWatcher {
   const val SAVED_NOTIF_ID = 48131
   const val ACTION_DISMISS = "com.mauridev.mauriexplorer.WA_DISMISS"
   const val EXTRA_WA_OPEN = "wa_open"
+  /// Archivo pendiente que señala la notificación (v2.0.27): el
+  /// diálogo de guardar se abre para ese archivo, no «a ciegas».
+  const val EXTRA_WA_PATH = "wa_path"
   private const val PREFS = "wa_state"
   private const val KEY_ON = "wa_on"
   private const val KEY_DISMISSED = "wa_dismissed"
@@ -115,10 +118,11 @@ object WhatsAppWatcher {
     }
   }
 
-  private fun openIntent(context: Context): PendingIntent {
+  private fun openIntent(context: Context, path: String? = null): PendingIntent {
     val intent = Intent(context, MainActivity::class.java)
       .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
       .putExtra(EXTRA_WA_OPEN, true)
+    if (path != null) intent.putExtra(EXTRA_WA_PATH, path)
     return PendingIntent.getActivity(
       context, 10, intent,
       PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
@@ -130,7 +134,7 @@ object WhatsAppWatcher {
   fun notifyPending(context: Context, count: Int, firstName: String,
       paths: List<String>) {
     ensureChannel(context)
-    val open = openIntent(context)
+    val open = openIntent(context, paths.firstOrNull())
     val dismiss = PendingIntent.getBroadcast(
       context, 11,
       Intent(context, WaDismissReceiver::class.java)

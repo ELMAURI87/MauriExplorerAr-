@@ -28,6 +28,20 @@ class MainActivity : FlutterActivity() {
     super.onCreate(savedInstanceState)
     NativeBridge.attachActivity(this)
     NativeBridge.currentIntent = intent
+    // v2.0.27: la actividad también nace tocando la notificación
+    // de WhatsApp (app cerrada de recientes con el proceso vivo):
+    // el extra se consume aquí igual que en onNewIntent. Antes
+    // onCreate no lo miraba y la app se abría sin diálogo.
+    handleWaOpenIntent(intent)
+  }
+
+  private fun handleWaOpenIntent(intent: Intent) {
+    if (intent.getBooleanExtra(WhatsAppWatcher.EXTRA_WA_OPEN, false)) {
+      val path = intent.getStringExtra(WhatsAppWatcher.EXTRA_WA_PATH)
+      intent.removeExtra(WhatsAppWatcher.EXTRA_WA_OPEN)
+      intent.removeExtra(WhatsAppWatcher.EXTRA_WA_PATH)
+      NativeBridge.recordWaOpen(path)
+    }
   }
 
   override fun onDestroy() {
@@ -40,12 +54,10 @@ class MainActivity : FlutterActivity() {
     setIntent(intent)
     NativeBridge.currentIntent = intent
     NativeBridge.sharedCacheKey = null
-    // v2.0.26: toque en la notificación de WhatsApp con la app ya
-    // abierta: Dart abre la sección y el diálogo de guardar.
-    if (intent.getBooleanExtra(WhatsAppWatcher.EXTRA_WA_OPEN, false)) {
-      intent.removeExtra(WhatsAppWatcher.EXTRA_WA_OPEN)
-      NativeBridge.waControl?.invokeMethod("waOpen", null)
-    }
+    // Toque en la notificación de WhatsApp con la app ya abierta:
+    // se guarda la petición (con el archivo señalado) y Dart la
+    // recoge para abrir el diálogo de guardar (v2.0.27).
+    handleWaOpenIntent(intent)
   }
 
   override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
