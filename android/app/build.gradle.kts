@@ -29,6 +29,14 @@ android {
         versionName = flutter.versionName
     }
 
+    lint {
+        // v2.0.29: el lint vital de release se estrella en CI
+        // (NoSuchMethodError en JavaDocParser de lint, fallo de la
+        // herramienta, no del código). El workflow ya corre
+        // flutter analyze y flutter test antes de compilar.
+        checkReleaseBuilds = false
+    }
+
     signingConfigs {
         create("mauri") {
             storeFile = file("mauriexplorer.jks")
