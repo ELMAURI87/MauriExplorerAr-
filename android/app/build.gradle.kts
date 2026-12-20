@@ -39,7 +39,12 @@ android {
     }
     buildTypes {
         debug { signingConfig = signingConfigs.getByName("mauri") }
-        release { signingConfig = signingConfigs.getByName("mauri") }
+        release {
+            signingConfig = signingConfigs.getByName("mauri")
+            // v2.0.29: nunca depurable en la APK entregada (MauriAudit lo
+            // marcó crítico). Explícito para que nadie lo reactive sin verlo.
+            isDebuggable = false
+        }
     }
 }
 

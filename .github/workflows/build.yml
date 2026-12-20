@@ -17,6 +17,9 @@ jobs:
       - run: flutter pub get
       - run: flutter analyze --no-fatal-infos --no-fatal-warnings
       - run: flutter test
-      - run: flutter build apk --debug --split-per-abi
+      - name: Release no depurable (v2.0.29, hallazgo MauriAudit)
+        run: |
+          grep -q 'isDebuggable = false' android/app/build.gradle.kts || { echo "release sin isDebuggable=false: no compilar"; exit 1; }
+      - run: flutter build apk --release --split-per-abi
       - uses: actions/upload-artifact@v4
-        with: {name: app, path: build/app/outputs/flutter-apk/app-arm64-v8a-debug.apk}
+        with: {name: app, path: build/app/outputs/flutter-apk/app-arm64-v8a-release.apk}

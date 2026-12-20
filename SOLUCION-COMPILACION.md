@@ -20,8 +20,9 @@ No compila en la VM (daemon de Gradle bloqueado): compila en GitHub Actions.
 
 ## Workflow (ya en el repo)
 `.github/workflows/build.yml`: checkout, JDK 17 (temurin), Flutter stable,
-`flutter pub get`, `flutter build apk --debug --split-per-abi`, artefacto
-`app` con `app-arm64-v8a-debug.apk`. Se dispara con push y manual; los push
+`flutter pub get`, `flutter build apk --release --split-per-abi` (desde
+v2.0.29; antes `--debug`, que salía depurable), artefacto
+`app` con `app-arm64-v8a-release.apk`. Se dispara con push y manual; los push
 por API no siempre disparan: lanzar manual tras subir.
 
 ## Procedimiento exacto de cada compilación
@@ -697,3 +698,17 @@ versión encima de la anterior sin desinstalar y sin perder datos.
   VIEW/SEND). Honestidad: la aparición en el menú de Android y
   el flujo desde WhatsApp los confirma Mauricio en su teléfono.
 - Versión 2.0.28+2030. Misma firma estable de siempre.
+
+## v2.0.29 (2026-12-20) — APK ya no depurable (hallazgo MauriAudit)
+- El primer informe de MauriAudit marcó v2.0.28 como depurable
+  (crítico, 47/100): el workflow compilaba `flutter build apk
+  --debug`. Mauricio eligió corregir solo eso.
+- Corrección: workflow a `--release` (artefacto
+  `app-arm64-v8a-release.apk`), `isDebuggable = false` explícito en
+  el buildType release de `android/app/build.gradle.kts` y paso
+  guardián en el workflow que falla si falta esa línea. Sin cambios
+  de comportamiento: el código no usa kDebugMode.
+- Versión 2.0.29+2031 (versionCode 4031 en arm64). Misma firma
+  estable de siempre: instala encima de v2.0.28 sin perder datos.
+- Verificación con el motor de MauriAudit: el hallazgo depurable
+  desaparece (puntuaciones antes/después en la entrega v2.0.29).
