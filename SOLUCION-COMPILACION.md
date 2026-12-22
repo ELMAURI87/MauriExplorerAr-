@@ -816,3 +816,44 @@ versión encima de la anterior sin desinstalar y sin perder datos.
   D-pad; en TV queda el botón de refrescar de la cabecera.
 - Versión 2.0.30+2032 (versionCode 4032 en arm64). Misma firma
   estable de siempre: instala encima de v2.0.29 sin perder datos.
+
+## v2.0.31 (2026-12-22): USB directa FAT32/exFAT/NTFS
+- Síntoma en el teléfono de Mauricio con v2.0.30: la Kingston se
+  detecta por el puerto C pero Android no la monta («android no
+  pudo montarla») y el diálogo solo ofrecía Cerrar/Actualizar/
+  selector SAF. Mauricio: «Mira quiero que soluciones ese error»
+  y «Tengo memorias con esos 3 formatos y deseo que los detecte
+  sea como sea» (FAT32, exFAT y NTFS obligatorios, abrir y
+  escribir en los tres, sin formatear).
+- Evaluación de librería: libaums 0.10.0 solo documenta SCSI +
+  FAT32 (sin exFAT ni NTFS): no cubre el encargo. Motores
+  propios en Java puro sin dependencias Android, probables
+  localmente con javac e imágenes sintéticas:
+  android/app/src/main/java/com/mauridev/mauriexplorer/usb/
+  (BlockDevice, Le, UsbFs, Partitions MBR/GPT/superfloppy,
+  FatFs FAT12/16/32, ExFatFs, NtfsFs con reconstrucción del
+  índice $I30). Límites NTFS declarados: comprimidos/cifrados
+  no se abren ni modifican; con lista de atributos solo copia
+  fuera; error legible en español.
+- Capa USB Host BOT/SCSI en Kotlin (UsbDirect.kt): permiso del
+  sistema, interfaz mass storage, READ/WRITE(10) por trozos,
+  progreso/cancelación, desconexión que limpia estado,
+  diagnóstico para Koki. Manifest: usb.host required=false.
+- Dart: domain/data/ui usb_direct (pantalla integrada, selector
+  de partición, copiar en ambos sentidos, crear/renombrar/
+  borrar, abrir vía caché), botón «Abrir USB directamente» en
+  el diálogo de no montada (SAF secundario) y raíz «USB directa»
+  como destino en Mover/Copiar/Guardar (storageRoots +
+  copyEntity/moveEntity interceptan usb://). Si Android monta,
+  sigue la ruta montada de v2.0.30.
+- Pruebas locales con imágenes sintéticas en
+  ~/workspace/mauriexplorer/tests-usb/ (fuera del repo): los
+  tres formatos 64 MB (leer previo, copiar dentro 3.158.073 B
+  idéntico, crear, renombrar, mover, sustituir, 200 archivos,
+  borrar, persistencia) TODO OK; MBR/GPT dos particiones y
+  archivo >4 GB en exFAT/NTFS de 8 GB. Tests Dart de firmas,
+  MBR/GPT, compuerta de escritura y desconexión en
+  test/usb_direct_test.dart.
+- Versión 2.0.31+2033 (versionCode 4033 en arm64). Misma firma
+  estable de siempre, release debuggable=false: instala encima
+  de v2.0.30 sin perder datos.

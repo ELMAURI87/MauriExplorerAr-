@@ -516,7 +516,7 @@ object UsbDirect {
                 .order(ByteOrder.BIG_ENDIAN).getInt(4)
             if (lastLba == 0xFFFFFFFFL) {
                 val cap16 = ByteArray(32)
-                command(byteArrayOf(0x9E, 0x10, 0, 0, 0, 0, 0, 0, 0, 0,
+                command(byteArrayOf(0x9E.toByte(), 0x10, 0, 0, 0, 0, 0, 0, 0, 0,
                     0, 32, 0, 0, 0, 0), cap16, cap16.size, true)
                 val buf = ByteBuffer.wrap(cap16).order(ByteOrder.BIG_ENDIAN)
                 sectorCountValue = buf.getLong(0) + 1
