@@ -800,5 +800,10 @@ versión encima de la anterior sin desinstalar y sin perder datos.
   vuelta al interno si la carpeta abierta era de la USB
   retirada. Tests de transición montada A → ninguna → montada B
   con otra capacidad.
+- LOCAL: «Vigilar descargas de WhatsApp» pasa abajo del todo,
+  después de la cuadrícula (Almacenamiento, Descargas,
+  Recientes, Favoritos, SD/USB y Papelera), pedido expreso de
+  Mauricio; mantiene estado, contador de pendientes y acceso, y
+  se llega por scroll/foco D-pad tras Papelera.
 - Versión 2.0.30+2032 (versionCode 4032 en arm64). Misma firma
   estable de siempre: instala encima de v2.0.29 sin perder datos.

@@ -792,14 +792,55 @@ class _HomeScreenState extends State<HomeScreen>
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         const SectionTitle('Explorar'),
-        // v2.0.26: sección propia bien visible de la vigilancia de
-        // descargas de WhatsApp, con su estado y pendientes.
+        _grid(big, isTv, onTap: (cat) {
+          if (cat.title == 'Papelera') { _openTrash(); return; }
+          if (cat.title == 'Favoritos') {
+            Navigator.push(context, MaterialPageRoute(
+                builder: (_) => const ExplorerScreen(
+                    title: 'Favoritos', path: _root, fixedPaths: [])));
+            return;
+          }
+          final catId = cat.id ?? '';
+          if (catId.startsWith('vol:')) {
+            final vol = externals
+                .where((v) => 'vol:${v.id}' == catId)
+                .firstOrNull;
+            if (vol != null) { _openVolume(vol); return; }
+          }
+          if (catId.startsWith('usb:')) {
+            final dev = _unexplainedUsb
+                .where((d) => 'usb:${d.id}' == catId)
+                .firstOrNull;
+            if (dev != null) { _openUsbDevice(dev); return; }
+          }
+          if (catId == 'none' || cat.title == 'SD / USB') {
+            // Sin unidad en la foto actual: refrescar al tocar
+            // por si acaba de conectarse, y solo afirmar que no
+            // hay nada si el puerto y StorageManager tampoco ven
+            // ninguna unidad.
+            _refreshVolumes().then((snap) {
+              if (!mounted) return;
+              if (!snap.hasAnyExternal) {
+                ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+                    content: Text('No se detectó ninguna SD ni USB conectado. '
+                        'Conéctalo y aparecerá aquí al momento.')));
+              }
+            });
+            return;
+          }
+          _open(cat);
+        }),
+        // v2.0.30 (pedido de Mauricio): «Vigilar descargas de
+        // WhatsApp» va abajo del todo en LOCAL, después de la
+        // cuadrícula de categorías; se llega haciendo scroll y el
+        // foco D-pad la alcanza tras Papelera. Mantiene estado,
+        // contador de pendientes y acceso a su pantalla.
         ValueListenableBuilder<int>(
           valueListenable: WhatsAppWatch.instance.tick,
           builder: (_, __, ___) {
             final wa = WhatsAppWatch.instance;
             return Padding(
-              padding: const EdgeInsets.only(bottom: 14),
+              padding: const EdgeInsets.only(top: 14),
               child: ElectricCard(
                 accent: kGreen,
                 onTap: () => Navigator.push(
@@ -842,44 +883,6 @@ class _HomeScreenState extends State<HomeScreen>
             );
           },
         ),
-        _grid(big, isTv, onTap: (cat) {
-          if (cat.title == 'Papelera') { _openTrash(); return; }
-          if (cat.title == 'Favoritos') {
-            Navigator.push(context, MaterialPageRoute(
-                builder: (_) => const ExplorerScreen(
-                    title: 'Favoritos', path: _root, fixedPaths: [])));
-            return;
-          }
-          final catId = cat.id ?? '';
-          if (catId.startsWith('vol:')) {
-            final vol = externals
-                .where((v) => 'vol:${v.id}' == catId)
-                .firstOrNull;
-            if (vol != null) { _openVolume(vol); return; }
-          }
-          if (catId.startsWith('usb:')) {
-            final dev = _unexplainedUsb
-                .where((d) => 'usb:${d.id}' == catId)
-                .firstOrNull;
-            if (dev != null) { _openUsbDevice(dev); return; }
-          }
-          if (catId == 'none' || cat.title == 'SD / USB') {
-            // Sin unidad en la foto actual: refrescar al tocar
-            // por si acaba de conectarse, y solo afirmar que no
-            // hay nada si el puerto y StorageManager tampoco ven
-            // ninguna unidad.
-            _refreshVolumes().then((snap) {
-              if (!mounted) return;
-              if (!snap.hasAnyExternal) {
-                ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-                    content: Text('No se detectó ninguna SD ni USB conectado. '
-                        'Conéctalo y aparecerá aquí al momento.')));
-              }
-            });
-            return;
-          }
-          _open(cat);
-        }),
       ],
     );
   }
