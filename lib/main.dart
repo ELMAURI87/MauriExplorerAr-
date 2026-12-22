@@ -254,6 +254,25 @@ class _HomeScreenState extends State<HomeScreen>
     return snap;
   }
 
+  /// Pull-to-refresh de LOCAL (pedido de Mauricio 2026-12-22:
+  /// arrastrar hacia abajo refresca sin ir al botón actualizar).
+  /// Recarga volúmenes SD/USB y capacidades — limpia la capacidad
+  /// vieja al desconectar y lee la nueva al conectar otra —,
+  /// almacenamiento interno, permiso/Recibidos y estado/contador
+  /// de «Vigilar descargas de WhatsApp» (abajo del todo). En TV
+  /// sigue existiendo el botón de refrescar de la cabecera para
+  /// el mando.
+  Future<void> _pullRefresh() async {
+    await initPrimaryRoot();
+    try {
+      _granted = await Native.hasAllFiles();
+    } catch (_) {}
+    await _refreshVolumes();
+    await _loadStorage();
+    await WhatsAppWatch.instance.refreshNow();
+    if (mounted) setState(() {});
+  }
+
   Future<void> _init() async {
     await initPrimaryRoot();
     await Favorites.ensureLoaded();
@@ -552,7 +571,14 @@ class _HomeScreenState extends State<HomeScreen>
       child: Scaffold(
       body: ElectricBackground(
         child: SafeArea(
-          child: ListView(
+          child: RefreshIndicator(
+            color: kCyan,
+            backgroundColor: kCard,
+            onRefresh: _pullRefresh,
+            child: ListView(
+            // Siempre desplazable: el gesto de arrastrar hacia
+            // abajo funciona aunque la lista quepa en pantalla.
+            physics: const AlwaysScrollableScrollPhysics(),
             padding: EdgeInsets.symmetric(horizontal: isTv ? 48 : 18, vertical: 16),
             children: [
               _header(),
@@ -623,6 +649,7 @@ class _HomeScreenState extends State<HomeScreen>
               ),
               const SizedBox(height: 8),
             ],
+            ),
           ),
         ),
       ),

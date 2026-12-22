@@ -805,5 +805,14 @@ versión encima de la anterior sin desinstalar y sin perder datos.
   Recientes, Favoritos, SD/USB y Papelera), pedido expreso de
   Mauricio; mantiene estado, contador de pendientes y acceso, y
   se llega por scroll/foco D-pad tras Papelera.
+- Pull-to-refresh en LOCAL (pedido de Mauricio): arrastrar
+  hacia abajo desde arriba refresca sin ir al botón actualizar
+  (RefreshIndicator + AlwaysScrollableScrollPhysics, funciona
+  aunque la lista quepa en pantalla). Recarga volúmenes SD/USB
+  y capacidades (limpia la vieja al desconectar, lee la nueva
+  al conectar otra), almacenamiento interno, Recibidos y
+  estado/contador de la vigilancia de WhatsApp
+  (WhatsAppWatch.refreshNow). Sin romper atrás/salir ni foco
+  D-pad; en TV queda el botón de refrescar de la cabecera.
 - Versión 2.0.30+2032 (versionCode 4032 en arm64). Misma firma
   estable de siempre: instala encima de v2.0.29 sin perder datos.

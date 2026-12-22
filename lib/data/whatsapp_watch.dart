@@ -184,6 +184,19 @@ class WhatsAppWatch {
     );
   }
 
+  /// Refresco manual (pull-to-refresh en LOCAL, v2.0.30):
+  /// poda pendientes cuyo archivo ya no existe, escanea ahora si
+  /// la vigilancia está encendida y avisa a la tarjeta para que
+  /// estado y contador queden al día sin buscar ningún botón.
+  Future<void> refreshNow() async {
+    pending.removeWhere((p) => !File(p).existsSync());
+    if (on) {
+      await _scan();
+      _schedulePoll();
+    }
+    _notify();
+  }
+
   // ── Escaneo ─────────────────────────────────────────────────────
 
   void _schedulePoll() {
