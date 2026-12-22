@@ -487,9 +487,20 @@ object NativeBridge {
         addAction(Intent.ACTION_MEDIA_UNMOUNTED)
         addAction(Intent.ACTION_MEDIA_EJECT)
         addAction(Intent.ACTION_MEDIA_REMOVED)
+        // Ciclo completo conectar → desconectar → conectar otra:
+        // también comprobación, retirada brusca y sin sistema de
+        // archivos, para limpiar la capacidad de la USB anterior.
+        addAction("android.intent.action.MEDIA_CHECKING")
+        addAction("android.intent.action.MEDIA_BAD_REMOVAL")
+        addAction("android.intent.action.MEDIA_NOFS")
+        addAction("android.intent.action.MEDIA_UNMOUNTABLE")
         addDataScheme("file")
       }
-      ContextCompat.registerReceiver(appContext, r, f, ContextCompat.RECEIVER_NOT_EXPORTED)
+      // Broadcasts protegidos: solo el sistema puede enviarlos.
+      // EXPORTED garantiza que lleguen en todos los OEM (con
+      // NOT_EXPORTED algunos se los comían y la tarjeta conservaba
+      // la capacidad de la USB anterior, síntoma 2026-12-22).
+      ContextCompat.registerReceiver(appContext, r, f, ContextCompat.RECEIVER_EXPORTED)
     }
     if (usbReceiver == null) {
       val r = object : BroadcastReceiver() {
@@ -500,7 +511,7 @@ object NativeBridge {
         addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
         addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
       }
-      ContextCompat.registerReceiver(appContext, r, f, ContextCompat.RECEIVER_NOT_EXPORTED)
+      ContextCompat.registerReceiver(appContext, r, f, ContextCompat.RECEIVER_EXPORTED)
     }
   }
 

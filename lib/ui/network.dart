@@ -2204,7 +2204,15 @@ class _FilePickerState extends State<_FilePickerScreen> {
     storageRoots().then((r) { if (mounted) setState(() => roots = r); });
     _volSub = Native.volumeEvents.listen((_) async {
       final r = await storageRoots();
-      if (mounted) setState(() => roots = r);
+      if (!mounted) return;
+      setState(() => roots = r);
+      // USB desconectada con el selector abierto: fuera su raíz
+      // muerta y su capacidad; volver al interno (v2.0.30).
+      if (!r.any((root) => isInside(path, root.$1))) {
+        path = primaryRoot;
+        selected.removeWhere((p) => !isInside(p, primaryRoot));
+        _load();
+      }
     }, onError: (_) {});
     _load();
   }

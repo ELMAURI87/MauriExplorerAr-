@@ -285,4 +285,49 @@ void main() {
       expect(gate.accept(3), isTrue);
     });
   });
+
+  group('ciclo conectar → desconectar → conectar otra USB', () {
+    VolumeInfo usb(String uuid, String name, int total, int free) =>
+        VolumeInfo(
+          path: '/storage/$uuid',
+          name: name,
+          removable: true,
+          primary: false,
+          state: 'mounted',
+          totalBytes: total,
+          availableBytes: free,
+          uuid: uuid,
+        );
+
+    test('la capacidad vieja desaparece y la nueva la sustituye', () {
+      final conA = StorageSnapshot(volumes: [
+        _primary(),
+        usb('1111-AAAA', 'USB A', 32000, 30000),
+      ]);
+      expect(conA.externalVolumes.single.label, 'USB A');
+      expect(conA.externalVolumes.single.totalBytes, 32000);
+      expect(mountedRoots(conA).map((r) => r.$1),
+          contains('/storage/1111-AAAA'));
+
+      // Desconectar: sin tarjeta externa ni raíz muerta.
+      final sinNada = StorageSnapshot(volumes: [_primary()]);
+      expect(sinNada.externalVolumes, isEmpty);
+      expect(sinNada.hasAnyExternal, isFalse);
+      expect(mountedRoots(sinNada).map((r) => r.$1),
+          isNot(contains('/storage/1111-AAAA')));
+
+      // Conectar otra: nombre y capacidad nuevos, sin reutilizar A.
+      final conB = StorageSnapshot(volumes: [
+        _primary(),
+        usb('2222-BBBB', 'USB B', 128000, 100000),
+      ]);
+      expect(conB.externalVolumes.single.label, 'USB B');
+      expect(conB.externalVolumes.single.totalBytes, 128000);
+      expect(conB.externalVolumes.single.availableBytes, 100000);
+      expect(mountedRoots(conB).map((r) => r.$1),
+          contains('/storage/2222-BBBB'));
+      expect(mountedRoots(conB).map((r) => r.$1),
+          isNot(contains('/storage/1111-AAAA')));
+    });
+  });
 }

@@ -61,7 +61,12 @@ class _ES extends State<ExplorerScreen> {
     _volSub=Native.volumeEvents.listen((_) async {
       final r=await storageRoots(); if(!mounted) return;
       setState(()=>roots=r);
-      if(!isLibrary && !isFixed) _load();
+      if(!isLibrary && !isFixed) {
+        // USB desconectada estando dentro: no quedarse en su raíz
+        // muerta ni con su capacidad; volver al interno.
+        if(!r.any((root)=>isInside(path, root.$1))) path=primaryRoot;
+        _load();
+      }
     }, onError: (_){});
     _initSort(); }
   /// Aplica el orden guardado por el usuario (si lo cambió a mano);

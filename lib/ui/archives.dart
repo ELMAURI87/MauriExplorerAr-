@@ -257,9 +257,24 @@ class RootsChips extends StatefulWidget {
 }
 
 class _RootsChipsState extends State<RootsChips> {
-  // Futuro creado una vez: antes storageRoots() se relanzaba en cada
-  // reconstrucción (cada tecla del filtro, cada toggle de selección).
-  late final Future<List<(String,String)>> _rootsFuture = storageRoots();
+  // Raíces vivas (v2.0.30): se refrescan al conectar/desconectar
+  // una USB con el selector abierto; antes el futuro se creaba
+  // una vez y la raíz USB muerta se quedaba en el selector.
+  late Future<List<(String,String)>> _rootsFuture;
+  StreamSubscription<StorageSnapshot>? _volSub;
+  @override
+  void initState() {
+    super.initState();
+    _rootsFuture = storageRoots();
+    _volSub = Native.volumeEvents.listen((_) {
+      if (mounted) setState(() => _rootsFuture = storageRoots());
+    }, onError: (_) {});
+  }
+  @override
+  void dispose() {
+    _volSub?.cancel();
+    super.dispose();
+  }
   @override
   Widget build(BuildContext context) {
     return FutureBuilder<List<(String,String)>>(
@@ -306,7 +321,21 @@ class PathCrumbs extends StatefulWidget {
 }
 
 class _PathCrumbsState extends State<PathCrumbs> {
-  late final Future<List<(String,String)>> _rootsFuture = storageRoots();
+  late Future<List<(String,String)>> _rootsFuture;
+  StreamSubscription<StorageSnapshot>? _volSub;
+  @override
+  void initState() {
+    super.initState();
+    _rootsFuture = storageRoots();
+    _volSub = Native.volumeEvents.listen((_) {
+      if (mounted) setState(() => _rootsFuture = storageRoots());
+    }, onError: (_) {});
+  }
+  @override
+  void dispose() {
+    _volSub?.cancel();
+    super.dispose();
+  }
   @override
   Widget build(BuildContext context) {
     final path = widget.path;
@@ -421,7 +450,15 @@ class _FolderPickerState extends State<_FolderPickerScreen> {
     // hace aparecer como destino sin salir de Mover/Copiar.
     _volSub = Native.volumeEvents.listen((_) async {
       final r = await storageRoots();
-      if (mounted) setState(() => roots = r);
+      if (!mounted) return;
+      setState(() => roots = r);
+      // Si estabas en una USB que se desconectó, no conservar su
+      // raíz muerta: volver al almacenamiento interno.
+      final stillThere = r.any((root) => isInside(path, root.$1));
+      if (!stillThere) {
+        path = primaryRoot;
+        _load();
+      }
     }, onError: (_) {});
     _load();
   }

@@ -360,3 +360,24 @@ List<VolumeInfo> mergeVolumes({
   });
   return out;
 }
+
+
+/// Raíces navegables desde una foto: interno + externas
+/// montadas + Descargas. Una unidad desconectada o sin montar
+/// nunca queda como raíz muerta en selectores Mover/Copiar/
+/// Guardar, y conectar otra USB sustituye nombre/capacidad sin
+/// reutilizar la foto anterior.
+List<(String, String)> mountedRoots(
+  StorageSnapshot snap, {
+  String primaryRoot = '/storage/emulated/0',
+}) {
+  final out = <(String, String)>[(primaryRoot, 'Interno')];
+  final seen = {primaryRoot};
+  for (final v in snap.mountedExternals) {
+    if (v.path.isNotEmpty && seen.add(v.path)) {
+      out.add((v.path, v.label));
+    }
+  }
+  out.add(('$primaryRoot/Download', 'Descargas'));
+  return out;
+}

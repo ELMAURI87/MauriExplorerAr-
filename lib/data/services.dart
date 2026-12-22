@@ -6,7 +6,7 @@ import '../domain/volumes.dart';
 import '../domain/apk_install.dart';
 
 export '../domain/volumes.dart'
-    show VolumeInfo, UsbDeviceInfo, StorageSnapshot, mergeVolumes;
+    show VolumeInfo, UsbDeviceInfo, StorageSnapshot, mergeVolumes, mountedRoots;
 export '../domain/apk_install.dart' show InstallResult;
 class Native {
   static const _c = MethodChannel('mauriexplorer/native');
@@ -306,33 +306,31 @@ Future<List<FileItem>> listDir(String path, {bool hidden=false, SortMode sort=So
 /// nombre real; se re-consulta en cada llamada y las pantallas
 /// escuchan Native.volumeEvents para refrescar al conectar/desconectar.
 Future<List<(String,String)>> storageRoots() async {
-  final out=<(String,String)>[(primaryRoot,'Interno')];
-  final seen={primaryRoot};
-  final unmountedPaths=<String>{};
-  try {
-    final snap = await Native.storageSnapshot();
-    for(final v in snap.volumes){
-      if(v.path.isEmpty || v.primary) continue;
-      if(!v.mounted){ unmountedPaths.add(v.path); continue; }
-      if(seen.add(v.path)) out.add((v.path, v.label));
-    }
-  } catch(_){}
+  StorageSnapshot? snap;
+  try { snap = await Native.storageSnapshot(); } catch (_) {}
+  if (snap != null && snap.mountedExternals.isNotEmpty) {
+    return mountedRoots(snap, primaryRoot: primaryRoot);
+  }
+  final out = mountedRoots(
+      snap ?? const StorageSnapshot(), primaryRoot: primaryRoot);
+  final seen = out.map((r) => r.$1).toSet();
+  final unmountedPaths = <String>{
+    for (final v in snap?.externalVolumes ?? const <VolumeInfo>[])
+      if (!v.mounted && v.path.isNotEmpty) v.path,
+  };
   // Respaldo de escaneo solo si el nativo no vio ninguna externa
   // montada y el directorio se puede leer de verdad; una unidad
-  // detectada sin montar nunca se ofrece como raíz de destino.
-  if(out.length==1){
-    try {
-      await for(final e in Directory('/storage').list(followLinks:false)){
-        final name=e.path.split('/').last;
-        if(e is Directory && name!='emulated' && name!='self' &&
-            !unmountedPaths.contains(e.path) && seen.add(e.path) &&
-            await volumeReadable(e.path)){
-          out.add((e.path, 'USB / SD'));
-        }
+  // desconectada o sin montar nunca se ofrece como raíz muerta.
+  try {
+    await for(final e in Directory('/storage').list(followLinks:false)){
+      final name=e.path.split('/').last;
+      if(e is Directory && name!='emulated' && name!='self' &&
+          !unmountedPaths.contains(e.path) && seen.add(e.path) &&
+          await volumeReadable(e.path)){
+        out.insert(out.length - 1, (e.path, 'USB / SD'));
       }
-    } catch(_){}
-  }
-  out.add(('$primaryRoot/Download','Descargas'));
+    }
+  } catch(_){}
   return out;
 }
 /// ¿[path] es [root] o está dentro de [root]?

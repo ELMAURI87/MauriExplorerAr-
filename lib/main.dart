@@ -197,6 +197,7 @@ class _HomeScreenState extends State<HomeScreen>
   bool _granted = true;
   StorageSnapshot _snapshot = const StorageSnapshot();
   StreamSubscription<StorageSnapshot>? _volSub;
+  Timer? _volTimer;
   int _total = 0, _available = 0; // bytes reales vía StatFs (nativo)
 
   /// Unidades externas montadas o no (v2.0.30): antes se filtraba
@@ -217,6 +218,15 @@ class _HomeScreenState extends State<HomeScreen>
     _volSub = Native.volumeEvents.listen((snap) {
       if (mounted) setState(() => _snapshot = snap);
     }, onError: (_) {});
+    // Red de seguridad del ciclo conectar → desconectar →
+    // conectar otra (síntoma de Mauricio: la tarjeta conservaba
+    // la capacidad de la USB anterior): si el teléfono se come
+    // un evento de desconexión/montaje, la foto se renueva sola
+    // cada pocos segundos y la capacidad vieja desaparece o se
+    // sustituye por la de la nueva USB sin reiniciar la app.
+    _volTimer = Timer.periodic(const Duration(seconds: 3), (_) {
+      if (mounted) _refreshVolumes();
+    });
     // La apertura desde la notificación de WhatsApp la atiende el
     // manejador global de MauriApp (v2.0.27), no esta pantalla.
   }
@@ -225,6 +235,7 @@ class _HomeScreenState extends State<HomeScreen>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _volSub?.cancel();
+    _volTimer?.cancel();
     super.dispose();
   }
 
@@ -271,8 +282,8 @@ class _HomeScreenState extends State<HomeScreen>
         title: vol.label,
         detail:
             'La unidad está detectada, pero Android no la montó (${vol.stateLabelEs.toLowerCase()}). '
-            'Suele pasar si está en NTFS u otro formato que este teléfono no monta; '
-            'en exFAT o FAT32 Android la monta directamente.',
+            'Detectarla no exige formatearla: Android monta FAT32/exFAT en la mayoría de teléfonos, '
+            'pero muchos no montan NTFS, ext4, APFS ni USB cifradas o dañadas.',
         pathForSaf: vol.path,
       );
       return;
@@ -304,8 +315,8 @@ class _HomeScreenState extends State<HomeScreen>
       title: d.label,
       detail:
           'Hay un dispositivo USB de almacenamiento conectado al puerto C, pero Android no montó su unidad. '
-          'Suele pasar si está en NTFS u otro formato que este teléfono no monta; '
-          'en exFAT o FAT32 Android la monta directamente.',
+          'Detectarla no exige formatearla: Android monta FAT32/exFAT en la mayoría de teléfonos, '
+          'pero muchos no montan NTFS, ext4, APFS ni USB cifradas o dañadas.',
       pathForSaf: '',
     );
   }
@@ -325,9 +336,10 @@ class _HomeScreenState extends State<HomeScreen>
         icon: const OrbIcon3D(icon: Icons.usb_off, color: kGold, size: 56),
         title: Text('$title: detectada, no montada'),
         content: Text(
-            '$detail\n\nPuedes abrir el selector del sistema (SAF) por si Android la expone ahí, '
-            'probarla en Archivos de Android, o formatearla en exFAT/FAT32 en un ordenador '
-            '(formatear borra su contenido).'),
+            '$detail\n\nAntes de pensar en formatear: abre el selector del sistema (SAF) por si Android la expone ahí, '
+            'comprueba si Archivos de Android la ve y mira en un PC qué formato muestra. '
+            'Formatear borra todo su contenido y solo sería el último recurso, tras copia de seguridad; '
+            'en ese caso, exFAT es lo recomendable para archivos grandes.'),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(c, 'close'),
@@ -353,7 +365,7 @@ class _HomeScreenState extends State<HomeScreen>
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
           content: Text(snap.mountedExternals.isNotEmpty
               ? 'La unidad ya está montada: toca su tarjeta para abrirla.'
-              : 'Sigue detectada sin montar. Prueba el selector SAF o el formato exFAT/FAT32.')));
+              : 'Sigue detectada sin montar. Prueba el selector SAF, mira si Archivos de Android la ve y qué formato muestra el PC; no formatees sin copia.')));
     } else if (action == 'saf') {
       final launched = await Native.requestVolumeAccess(pathForSaf);
       if (!mounted) return;

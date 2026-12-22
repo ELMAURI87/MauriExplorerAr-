@@ -778,5 +778,27 @@ versión encima de la anterior sin desinstalar y sin perder datos.
   actividad se recrea con el motor en caché o la superficie
   tarda en redibujar al volver/repetir, se ve el fondo oscuro
   normal o un error con salida, nunca blanco.
+- Formato (pregunta de Mauricio: «¿para poder ser detectada la
+  USB debe formatearse?»): no. El aviso de detectada no montada
+  lo explica sin empujar a formatear: Android monta FAT32/exFAT
+  en la mayoría de teléfonos, pero muchos no montan NTFS/ext4/
+  APFS ni USB cifradas/dañadas; antes del formato, selector SAF,
+  comprobar si Archivos de Android la ve y qué formato muestra
+  el PC; formatear borra todo y solo es último recurso tras
+  copia de seguridad, con exFAT recomendado para archivos
+  grandes. Nunca se presenta formatear como requisito general
+  para detectar la USB.
+- Ciclo conectar → desconectar → conectar otra (síntoma exacto:
+  al desconectar, el botón conservaba la capacidad de la USB
+  anterior y al conectar otra no se actualizaba): receptores de
+  medios/USB como broadcasts protegidos con RECEIVER_EXPORTED y
+  más acciones (checking/bad_removal/nofs/unmountable),
+  StorageVolumeCallback, refresco al reanudar y al tocar la
+  tarjeta, foto periódica de seguridad en LOCAL cada 3 s, foto
+  siempre nueva sin caché por ruta/uuid, raíces vivas en
+  RootsChips/PathCrumbs y selectores (antes futuro congelado) y
+  vuelta al interno si la carpeta abierta era de la USB
+  retirada. Tests de transición montada A → ninguna → montada B
+  con otra capacidad.
 - Versión 2.0.30+2032 (versionCode 4032 en arm64). Misma firma
   estable de siempre: instala encima de v2.0.29 sin perder datos.
