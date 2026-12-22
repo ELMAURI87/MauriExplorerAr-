@@ -589,7 +589,7 @@ public final class NtfsFs implements UsbFs {
         int keyOff = o + 16;
         if (keyOff + keyLen > data.length || keyLen < 66) return null;
         e.key = Arrays.copyOfRange(data, keyOff, keyOff + keyLen);
-        e.size = Le.u64(e.key, 40);
+        e.size = Le.u64(e.key, 48); // tamaño real, no el asignado (40)
         long flags = Le.u32(e.key, 56);
         e.dir = (flags & 0x10000000L) != 0 || (flags & 0x10) != 0;
         e.modifiedMs = ntfsToMs(Le.u64(e.key, 16));
