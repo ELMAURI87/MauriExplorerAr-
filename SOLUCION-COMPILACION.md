@@ -769,6 +769,14 @@ versión encima de la anterior sin desinstalar y sin perder datos.
   error visible con Volver si la copia entrante falla, ApkViewer
   externo con Guardar en…/Compartir/Instalar, carga apkInfo en
   segundo plano con timeout y Reintentar/Volver, redibujo al
-  reanudar. Nunca blanco silencioso.
+  reanudar. Nunca blanco silencioso. Aclaración de Mauricio el
+  mismo día: la pantalla blanca queda dentro de MauriExplorerAr,
+  no en el instalador de Android. Por eso además la ventana
+  Android deja de ser blanca (LaunchTheme/NormalTheme oscuros,
+  launch_background #020B18 en vez de blanco, fondo oscuro bajo
+  cualquier ruta en MaterialApp y ErrorWidget visible): si la
+  actividad se recrea con el motor en caché o la superficie
+  tarda en redibujar al volver/repetir, se ve el fondo oscuro
+  normal o un error con salida, nunca blanco.
 - Versión 2.0.30+2032 (versionCode 4032 en arm64). Misma firma
   estable de siempre: instala encima de v2.0.29 sin perder datos.

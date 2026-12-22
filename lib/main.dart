@@ -20,6 +20,24 @@ import 'ui/incoming_open.dart';
 // By Mauricio Flores
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
+  // Nunca superficie blanca/grís silenciosa dentro de
+  // MauriExplorerAr (aclaración de Mauricio 2026-12-22: la
+  // pantalla blanca es en la app, no en el instalador): si un
+  // widget falla al construirse se enseña un error visible sobre
+  // el fondo oscuro, con salida atrás.
+  ErrorWidget.builder = (details) => const Material(
+        color: kBg,
+        child: Center(
+          child: Padding(
+            padding: EdgeInsets.all(24),
+            child: Text(
+              'Algo falló al mostrar esta pantalla. Pulsa atrás para volver; si se repite, cierra y abre MauriExplorerAr.',
+              textAlign: TextAlign.center,
+              style: TextStyle(color: Colors.white, fontSize: 16),
+            ),
+          ),
+        ),
+      );
   // Fluidez: caché de miniaturas amplia para no regenerar al hacer scroll.
   PaintingBinding.instance.imageCache.maximumSize = 400;
   PaintingBinding.instance.imageCache.maximumSizeBytes = 96 << 20;
@@ -132,6 +150,11 @@ class _MauriAppState extends State<MauriApp> with WidgetsBindingObserver {
         theme: mauriTheme(),
         debugShowCheckedModeBanner: false,
         navigatorKey: _navKey,
+        // Fondo oscuro bajo cualquier ruta/transición: al volver
+        // del instalador/ajustes o repetir una apertura nunca se
+        // ve la ventana en blanco mientras Flutter redibuja.
+        builder: (context, child) =>
+            ColoredBox(color: kBg, child: child ?? const SizedBox.expand()),
         home: const HomeScreen(),
       );
 }
