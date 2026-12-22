@@ -7,6 +7,7 @@ import 'package:pdfx/pdfx.dart';
 import 'package:share_plus/share_plus.dart';
 import '../domain/models.dart'; import '../data/services.dart'; import 'theme.dart';
 import 'incoming_open.dart';
+import 'apk_install.dart';
 
 class ImageViewer extends StatefulWidget { final List<FileItem> items; final int index;
   /// Abierto desde otra app (v2.0.28): muestra «Guardar en…».
@@ -208,24 +209,184 @@ class _TV extends State<TextViewer> { final ctrl=TextEditingController(); bool l
         style:const TextStyle(fontFamily:'monospace', fontSize:14),
         decoration:const InputDecoration(border:OutlineInputBorder()))))]) : const Center(child:CircularProgressIndicator()))); }
 
-class ApkViewer extends StatefulWidget { final FileItem item; const ApkViewer({super.key, required this.item});
-  @override State<ApkViewer> createState()=>_AKV(); }
-class _AKV extends State<ApkViewer> { late final Future<Map<String,dynamic>> _info;
+/// Visor de APK (v2.0.30 rehecho): antes era un FutureBuilder
+/// sin timeout ni reintento; si apkInfo tardaba, devolvía nulo o
+/// la instalación se resolvía de vuelta a la propia app, al
+/// repetir la apertura la pantalla quedaba blanca. Ahora la
+/// carga tiene timeout y Reintentar, el error se enseña con
+/// Volver, Instalar/Guardar están siempre disponibles y al
+/// volver del instalador o de ajustes la superficie se redibuja.
+class ApkViewer extends StatefulWidget {
+  final FileItem item;
+  /// Abierto desde otra app: muestra «Guardar en…» y Compartir.
+  final bool external;
+  const ApkViewer({super.key, required this.item, this.external = false});
+  @override
+  State<ApkViewer> createState() => _AKV();
+}
+
+class _AKV extends State<ApkViewer> with WidgetsBindingObserver {
   FileItem get item => widget.item;
-  @override void initState(){ super.initState(); _info=Native.apkInfo(item.path); }
-  @override Widget build(BuildContext c)=>Scaffold(appBar:AppBar(title:Text(item.name)),
-    body: FutureBuilder<Map<String,dynamic>>(future:_info, builder:(c,s){
-      if(s.hasError) return Center(child: Padding(padding:const EdgeInsets.all(24),
-        child: Text('No se pudo leer la información de este APK: ${s.error}', textAlign:TextAlign.center)));
-      if(!s.hasData) return const Center(child:CircularProgressIndicator());
-      final m=s.data!;
-      return ListView(padding:const EdgeInsets.all(16), children:[
-        const Icon(Icons.android, size:90, color:kGreen),
-        Text('${m['label'] ?? item.name}', textAlign:TextAlign.center, style:const TextStyle(fontSize:22, fontWeight:FontWeight.bold)),
-        const SizedBox(height:12),
-        Text('Paquete: ${m['package'] ?? '-'}\nVersión: ${m['versionName'] ?? '-'} (${m['versionCode'] ?? '-'})\nTamaño: ${fmtSize(item.size)}\n\nPermisos:\n${(m['permissions'] as List? ?? []).join('\n')}'),
-        const SizedBox(height:20),
-        FilledButton.icon(icon:const Icon(Icons.install_mobile), label:const Text('Instalar'), autofocus:true,
-          onPressed:() async { try{ await Native.installApk(item.path); }
-            catch(e){ if(c.mounted) ScaffoldMessenger.of(c).showSnackBar(SnackBar(content:Text('No se pudo iniciar la instalación: $e'))); } }),
-      ]); })); }
+  Map<String, dynamic>? _info;
+  String? _error;
+  bool _loading = true;
+  int _loadGen = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _load();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // Vuelta del instalador del sistema o de los ajustes de
+    // orígenes desconocidos: redibujar siempre (nunca blanco) y,
+    // si la información falló, reintentarla una vez.
+    if (state == AppLifecycleState.resumed && mounted) {
+      setState(() {});
+      WidgetsBinding.instance.scheduleFrame();
+      if (_error != null && !_loading) _load();
+    }
+  }
+
+  Future<void> _load() async {
+    final gen = ++_loadGen;
+    if (mounted) {
+      setState(() {
+        _loading = true;
+        _error = null;
+      });
+    }
+    try {
+      final info = await Native.apkInfo(item.path);
+      if (!mounted || gen != _loadGen) return;
+      if (info['ok'] == false) {
+        setState(() {
+          _loading = false;
+          _info = info;
+          _error = info['message'] as String? ??
+              'Android no pudo leer este APK.';
+        });
+      } else {
+        setState(() {
+          _loading = false;
+          _info = info;
+          _error = null;
+        });
+      }
+    } catch (_) {
+      if (!mounted || gen != _loadGen) return;
+      setState(() {
+        _loading = false;
+        _error =
+            'La información de este APK tardó demasiado o no se pudo leer. Pulsa Reintentar; también puedes instalarlo o guardarlo igualmente.';
+      });
+    }
+  }
+
+  Widget _actions() => Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          FilledButton.icon(
+            icon: const Icon(Icons.install_mobile),
+            label: const Text('Instalar'),
+            autofocus: true,
+            onPressed: () => installApkFlow(context, item.path),
+          ),
+          const SizedBox(height: 10),
+          OutlinedButton.icon(
+            icon: const Icon(Icons.save_alt),
+            label: Text(widget.external ? 'Guardar en…' : 'Guardar una copia en…'),
+            onPressed: () => saveCopyFlow(context, item),
+          ),
+        ],
+      );
+
+  @override
+  Widget build(BuildContext c) => Scaffold(
+        appBar: AppBar(
+          title: Text(item.name),
+          actions: [
+            if (widget.external) SaveCopyAction(item: item, external: true),
+            if (widget.external) ShareAction(item: item),
+          ],
+        ),
+        body: _loading
+            ? Center(
+                child: Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: Column(mainAxisSize: MainAxisSize.min, children: [
+                    const Icon(Icons.android, size: 72, color: kGreen),
+                    const SizedBox(height: 16),
+                    Text(item.name,
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(
+                            fontSize: 18, fontWeight: FontWeight.w700)),
+                    const SizedBox(height: 12),
+                    const CircularProgressIndicator(),
+                    const SizedBox(height: 12),
+                    const Text('Leyendo la información del APK…'),
+                    const SizedBox(height: 24),
+                    _actions(),
+                  ]),
+                ),
+              )
+            : _error != null
+                ? Center(
+                    child: Padding(
+                      padding: const EdgeInsets.all(24),
+                      child: Column(mainAxisSize: MainAxisSize.min, children: [
+                        const Icon(Icons.error_outline,
+                            size: 64, color: kRed),
+                        const SizedBox(height: 12),
+                        Text(item.name,
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(
+                                fontSize: 18, fontWeight: FontWeight.w700)),
+                        const SizedBox(height: 8),
+                        Text(_error!, textAlign: TextAlign.center),
+                        const SizedBox(height: 20),
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            OutlinedButton.icon(
+                              icon: const Icon(Icons.arrow_back),
+                              label: const Text('Volver'),
+                              onPressed: () => Navigator.maybePop(c),
+                            ),
+                            const SizedBox(width: 12),
+                            FilledButton.icon(
+                              icon: const Icon(Icons.refresh),
+                              label: const Text('Reintentar'),
+                              autofocus: true,
+                              onPressed: _load,
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 20),
+                        _actions(),
+                      ]),
+                    ),
+                  )
+                : ListView(padding: const EdgeInsets.all(16), children: [
+                    const Icon(Icons.android, size: 90, color: kGreen),
+                    Text('${_info?['label'] ?? item.name}',
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(
+                            fontSize: 22, fontWeight: FontWeight.bold)),
+                    const SizedBox(height: 12),
+                    Text(
+                        'Paquete: ${_info?['package'] ?? '-'}\nVersión: ${_info?['versionName'] ?? '-'} (${_info?['versionCode'] ?? '-'})\nTamaño: ${fmtSize(item.size)}\n\nPermisos:\n${(_info?['permissions'] as List? ?? []).join('\n')}'),
+                    const SizedBox(height: 20),
+                    _actions(),
+                  ]),
+      );
+}

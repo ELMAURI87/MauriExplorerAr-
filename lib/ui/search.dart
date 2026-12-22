@@ -21,6 +21,7 @@ import 'network.dart';
 import 'theme.dart';
 import 'thumb.dart';
 import 'viewers.dart';
+import 'apk_install.dart';
 
 class _Idx {
   final String path;
@@ -518,13 +519,8 @@ class _SearchState extends State<SearchScreen> {
       MenuOption(openIcon, multi ? '$openLabel (solo este)' : openLabel,
           () => _open(e)),
       if (isApk && !multi)
-        MenuOption(Icons.install_mobile, 'Instalar', () async {
-          try {
-            await Native.installApk(e.path);
-          } catch (err) {
-            _msg('No se pudo iniciar la instalación: $err');
-          }
-        }),
+        MenuOption(Icons.install_mobile, 'Instalar',
+            () => installApkFlow(context, e.path)),
       if (canExtract && !multi) ...[
         MenuOption(Icons.unarchive, 'Extraer aquí', () async {
           if (await extractArchiveTo(context, e.path, 'here')) _buildIndex();

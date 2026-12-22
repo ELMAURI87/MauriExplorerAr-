@@ -410,7 +410,7 @@ class _FolderPickerState extends State<_FolderPickerScreen> {
   bool loading = true;
   String? error;
 
-  StreamSubscription<List<VolumeInfo>>? _volSub;
+  StreamSubscription<StorageSnapshot>? _volSub;
 
   @override
   void initState() {

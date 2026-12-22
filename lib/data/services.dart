@@ -2,40 +2,92 @@ import 'dart:io'; import 'dart:async'; import 'dart:convert'; import 'dart:typed
 import 'package:flutter/services.dart';
 import 'package:flutter/foundation.dart' show ValueNotifier;
 import '../domain/models.dart';
+import '../domain/volumes.dart';
+import '../domain/apk_install.dart';
+
+export '../domain/volumes.dart'
+    show VolumeInfo, UsbDeviceInfo, StorageSnapshot, mergeVolumes;
+export '../domain/apk_install.dart' show InstallResult;
 class Native {
   static const _c = MethodChannel('mauriexplorer/native');
   static Future<bool> hasAllFiles() async => await _c.invokeMethod<bool>('hasAllFiles') ?? false;
   static Future<void> requestAllFiles() => _c.invokeMethod('requestAllFiles');
   static Future<List<String>> volumes() async => (await _c.invokeMethod<List>('volumes'))?.cast<String>() ?? ['/storage/emulated/0'];
 
-  /// Volúmenes reales vía StorageManager (v2.0.18): interno, SD y USB
-  /// OTG con nombre, estado y espacio. Antes solo se escaneaba /storage
-  /// al arrancar y una USB conectada después no aparecía.
-  static Future<List<VolumeInfo>> storageVolumes() async {
+  /// Foto completa del almacenamiento (v2.0.30): volúmenes
+  /// fusionados (StorageManager + escaneo de /storage, montados
+  /// o no) y dispositivos USB vistos en el puerto. Antes solo
+  /// llegaban volúmenes con ruta y montados, y una USB en el
+  /// puerto C podía no aparecer o decir «sin unidad» estando
+  /// conectada.
+  static Future<StorageSnapshot> storageSnapshot() async {
     try {
-      final r = await _c.invokeMethod<List>('storageVolumes');
-      return (r ?? []).map((e) => VolumeInfo.fromMap(Map<String,dynamic>.from(e as Map))).toList();
+      final r = await _c.invokeMapMethod<String, dynamic>('storageVolumes');
+      if (r != null) return StorageSnapshot.fromMap(r);
+    } catch (_) {}
+    return const StorageSnapshot(volumes: [
+      VolumeInfo(path: '/storage/emulated/0', name: 'Interno',
+          removable: false, primary: true, state: 'mounted'),
+    ]);
+  }
+
+  static Future<List<VolumeInfo>> storageVolumes() async =>
+      (await storageSnapshot()).volumes;
+
+  /// Cambios de montaje/USB en vivo (conectar o quitar una USB
+  /// con la app abierta refresca Local y los selectores sin
+  /// reiniciar; incluye el aviso de detectada no montada).
+  static const _volEvents = EventChannel('mauriexplorer/volumes');
+  static Stream<StorageSnapshot> get volumeEvents => _volEvents
+      .receiveBroadcastStream()
+      .map((e) => StorageSnapshot.fromMap(
+          Map<String, dynamic>.from(e as Map)));
+
+  /// Pide la concesión SAF del sistema para un volumen sin acceso
+  /// directo (o selector genérico si Android no lo expone como
+  /// volumen); el permiso queda persistente en el teléfono.
+  static Future<bool> requestVolumeAccess(String path) async =>
+      await _c.invokeMethod<bool>('requestVolumeAccess', {'path': path}) ?? false;
+
+  /// Instala con el instalador del sistema excluyendo la propia
+  /// MauriExplorerAr (v2.0.30). Devuelve el resultado en español:
+  /// lanzado, falta permiso de orígenes desconocidos, sin
+  /// instalador o error. Nunca bucle a la propia app.
+  static Future<InstallResult> installApk(String p) async {
+    try {
+      final r = await _c.invokeMapMethod<String, dynamic>(
+          'installApk', {'path': p});
+      return InstallResult.fromMap(r);
     } catch (_) {
-      return [const VolumeInfo(path: '/storage/emulated/0', name: 'Interno',
-          removable: false, primary: true, state: 'mounted')];
+      return const InstallResult(
+        ok: false,
+        code: 'error',
+        message:
+            'No se pudo iniciar la instalación. Guarda una copia en Descargas y ábrela con Archivos de Android.',
+      );
     }
   }
 
-  /// Cambios de montaje/desmontaje en vivo (conectar o quitar una USB
-  /// con la app abierta refresca Local y los selectores sin reiniciar).
-  static const _volEvents = EventChannel('mauriexplorer/volumes');
-  static Stream<List<VolumeInfo>> get volumeEvents => _volEvents
-      .receiveBroadcastStream()
-      .map((e) => (e as List? ?? [])
-          .map((m) => VolumeInfo.fromMap(Map<String,dynamic>.from(m as Map)))
-          .toList());
+  /// Abre los ajustes de «instalar aplicaciones desconocidas»
+  /// para MauriExplorerAr; al volver, el visor se redibuja.
+  static Future<bool> openInstallPermissionSettings() async {
+    try {
+      return await _c.invokeMethod<bool>('openInstallPermissionSettings') ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
 
-  /// Pide la concesión SAF del sistema para un volumen sin acceso
-  /// directo; el permiso queda persistente en el teléfono.
-  static Future<bool> requestVolumeAccess(String path) async =>
-      await _c.invokeMethod<bool>('requestVolumeAccess', {'path': path}) ?? false;
-  static Future<void> installApk(String p) => _c.invokeMethod('installApk', {'path': p});
-  static Future<Map<String,dynamic>> apkInfo(String p) async => Map<String,dynamic>.from(await _c.invokeMethod('apkInfo', {'path': p}) ?? {});
+  /// Información del APK con timeout: si el lado nativo tarda o
+  /// no responde, el visor enseña error con Reintentar en vez de
+  /// quedarse esperando en blanco.
+  static Future<Map<String,dynamic>> apkInfo(String p) async {
+    final r = await _c
+        .invokeMapMethod<String, dynamic>('apkInfo', {'path': p})
+        .timeout(const Duration(seconds: 10));
+    return r ?? {'ok': false, 'message': 'Android no devolvió la información de este APK.'};
+  }
   static Future<bool> openWith(String p, String mime) async =>
       await _c.invokeMethod<bool>('openWith', {'path': p, 'mime': mime}) ?? false;
 
@@ -76,37 +128,6 @@ class Native {
   static Future<int> mediaDuration(String path) async =>
       await _c.invokeMethod<int>('mediaDuration', {'path': path}) ?? -1;
 }
-/// Volumen de almacenamiento detectado (interno, SD, USB OTG).
-class VolumeInfo {
-  final String path;
-  final String name;
-  final bool removable;
-  final bool primary;
-  final String state;
-  final int totalBytes;
-  final int availableBytes;
-  const VolumeInfo({required this.path, required this.name,
-      required this.removable, required this.primary, required this.state,
-      this.totalBytes = 0, this.availableBytes = 0});
-  factory VolumeInfo.fromMap(Map<String,dynamic> m) => VolumeInfo(
-        path: m['path'] as String? ?? '',
-        name: m['name'] as String? ?? '',
-        removable: m['removable'] as bool? ?? false,
-        primary: m['primary'] as bool? ?? false,
-        state: m['state'] as String? ?? '',
-        totalBytes: (m['totalBytes'] as num?)?.toInt() ?? 0,
-        availableBytes: (m['availableBytes'] as num?)?.toInt() ?? 0,
-      );
-  bool get mounted => state == 'mounted' || state == 'mounted_ro';
-  /// Etiqueta visible: nombre del volumen si lo hay; si no, USB/SD.
-  String get label {
-    if (primary) return 'Interno';
-    final n = name.trim();
-    if (n.isNotEmpty && n != path.split('/').last) return n;
-    return 'USB / SD';
-  }
-}
-
 /// ¿Se puede leer el volumen con acceso directo a archivos? Si no,
 /// la UI ofrece conceder el acceso SAF del sistema.
 Future<bool> volumeReadable(String path) async {
@@ -287,20 +308,30 @@ Future<List<FileItem>> listDir(String path, {bool hidden=false, SortMode sort=So
 Future<List<(String,String)>> storageRoots() async {
   final out=<(String,String)>[(primaryRoot,'Interno')];
   final seen={primaryRoot};
+  final unmountedPaths=<String>{};
   try {
-    for(final v in await Native.storageVolumes()){
-      if(v.path.isEmpty || v.primary || !v.mounted || !seen.add(v.path)) continue;
-      out.add((v.path, v.label));
+    final snap = await Native.storageSnapshot();
+    for(final v in snap.volumes){
+      if(v.path.isEmpty || v.primary) continue;
+      if(!v.mounted){ unmountedPaths.add(v.path); continue; }
+      if(seen.add(v.path)) out.add((v.path, v.label));
     }
   } catch(_){}
-  try {
-    await for(final e in Directory('/storage').list(followLinks:false)){
-      final name=e.path.split('/').last;
-      if(e is Directory && name!='emulated' && name!='self' && seen.add(e.path)){
-        out.add((e.path, 'USB / SD'));
+  // Respaldo de escaneo solo si el nativo no vio ninguna externa
+  // montada y el directorio se puede leer de verdad; una unidad
+  // detectada sin montar nunca se ofrece como raíz de destino.
+  if(out.length==1){
+    try {
+      await for(final e in Directory('/storage').list(followLinks:false)){
+        final name=e.path.split('/').last;
+        if(e is Directory && name!='emulated' && name!='self' &&
+            !unmountedPaths.contains(e.path) && seen.add(e.path) &&
+            await volumeReadable(e.path)){
+          out.add((e.path, 'USB / SD'));
+        }
       }
-    }
-  } catch(_){}
+    } catch(_){}
+  }
   out.add(('$primaryRoot/Download','Descargas'));
   return out;
 }

@@ -712,3 +712,63 @@ versión encima de la anterior sin desinstalar y sin perder datos.
   estable de siempre: instala encima de v2.0.28 sin perder datos.
 - Verificación con el motor de MauriAudit: el hallazgo depurable
   desaparece (puntuaciones antes/después en la entrega v2.0.29).
+
+## v2.0.30 (2026-12-22) — USB puerto C no detectada + pantalla blanca al instalar APK
+- Fallo 1 (captura de Mauricio, regresión del 2026-12-13 ya
+  confirmado en v2.0.18): con una USB en el puerto C, LOCAL decía
+  «SD / USB · Sin unidad externa» y al tocarla «No se detectó
+  ninguna SD ni USB conectado». Causas en el código: el nativo
+  saltaba volúmenes con `volumeDir(v)==null`
+  (StorageVolume.directory puede ser null en algunos Android/OEM
+  para USB OTG) y el escaneo de /storage solo corría si la lista
+  estaba vacía, así que con el interno presente una USB montada
+  en /storage/XXXX-XXXX que StorageManager no expone con ruta
+  nunca se añadía; Dart filtraba `!primary && mounted`, así que
+  una USB detectada pero no montada/no compatible (NTFS,
+  checking, unsupported) desaparecía; y no había detección por
+  UsbManager ni refresco al volver a primer plano.
+  Corrección (cambio de enfoque, tres fuentes fusionadas siempre):
+  StorageManager sin descartar volúmenes sin directory (ruta
+  derivada /storage/<uuid>) ni sin montar + escaneo de /storage
+  siempre (excluye emulated/self, interno nunca duplicado ni
+  externo) + UsbManager.deviceList con receptor attach/detach y
+  refrescos diferidos al montar. Fusión/clasificación puras en
+  lib/domain/volumes.dart con tests (sin duplicados, uuid sin
+  directory, /storage con interno presente, no montada visible,
+  USB del puerto sin montar visible, SD montada no esconde USB).
+  LOCAL: una tarjeta por unidad montada (nombre/espacio, abre o
+  SAF) y tarjeta visible «detectada, Android no la montó» con
+  diálogo (selector SAF, formato exFAT/FAT32, Archivos de
+  Android) para no montada/USB del puerto; «sin unidad» solo si
+  ni el puerto ni StorageManager ven nada. Refresco al reanudar,
+  al tocar la tarjeta y en vivo por eventos. Raíces de
+  selectores Mover/Copiar/Guardar y Red solo con montadas,
+  actualizadas en vivo; concesión SAF persistente igual.
+- Fallo 2 (mismo día): «al estar abriendo la instalación de un
+  APK y luego volver hacerlo desde una tercera APK la pantalla
+  se queda blanca». Causa: el manifiesto registra VIEW para
+  application/vnd.android.package-archive desde v2.0.28 y
+  «Instalar» lanzaba ACTION_VIEW genérico con NEW_TASK sin
+  excluir la propia MauriExplorerAr; si quedaba predeterminada
+  para APK, instalar se resolvía de vuelta a la propia app
+  (bucle de apertura entrante) en vez de al instalador del
+  sistema. Corrección: installApk nativo resuelve candidatos
+  (con <queries> en el manifiesto para Android 11+), excluye
+  siempre com.mauridev.mauriexplorer, prefiere instalador
+  conocido del sistema/OEM o selector con
+  EXTRA_EXCLUDE_COMPONENTS, ClipData + FLAG_GRANT_READ_URI_PERMISSION,
+  misma tarea si hay actividad (volver del instalador cae en el
+  visor), canRequestPackageInstalls con ida a ajustes de
+  orígenes desconocidos y vuelta visible, y resultado legible
+  en español si no hay instalador/permiso (lib/ui/apk_install.dart
+  compartido por visor y menús Instalar de explorador/búsqueda;
+  decisión pura en lib/domain/apk_install.dart con tests).
+  Apertura entrante de APK desde tercera app: una sola vez por
+  secuencia (IncomingSeqGate), consumo solo tras atender con el
+  Navigator listo y frame programado, sin apilar el mismo visor,
+  error visible con Volver si la copia entrante falla, ApkViewer
+  externo con Guardar en…/Compartir/Instalar, carga apkInfo en
+  segundo plano con timeout y Reintentar/Volver, redibujo al
+  reanudar. Nunca blanco silencioso.
+- Versión 2.0.30+2032 (versionCode 4032 en arm64). Misma firma
+  estable de siempre: instala encima de v2.0.29 sin perder datos.

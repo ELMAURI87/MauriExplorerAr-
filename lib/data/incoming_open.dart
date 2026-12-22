@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 import '../domain/incoming_open.dart';
+import '../domain/apk_install.dart';
 import 'services.dart';
 
 /// Apertura de archivos desde otra app (v2.0.28): Mauricio toca
@@ -21,7 +22,12 @@ class IncomingRequest {
   final int seq;
   final String action; // 'view' | 'send'
   final List<IncomingItem> items;
-  const IncomingRequest(this.seq, this.action, this.items);
+
+  /// Error legible si la copia entrante falló en nativo (v2.0.30):
+  /// se enseña en un diálogo con Volver en vez de abrir la app
+  /// en blanco o sin hacer nada.
+  final String? error;
+  const IncomingRequest(this.seq, this.action, this.items, {this.error});
 }
 
 class IncomingOpen {
@@ -32,7 +38,7 @@ class IncomingOpen {
 
   /// Petición pendiente de atender por la UI (null si ninguna).
   final ValueNotifier<IncomingRequest?> request = ValueNotifier(null);
-  int _lastSeq = 0;
+  final IncomingSeqGate _gate = IncomingSeqGate();
   bool _registered = false;
 
   void register() {
@@ -52,15 +58,19 @@ class IncomingOpen {
     final r = await Native.takeIncomingOpen();
     if (r == null) return;
     final seq = (r['seq'] as num?)?.toInt() ?? 0;
-    if (seq <= _lastSeq) return;
-    _lastSeq = seq;
+    // Una sola vez por secuencia, aunque el aviso del canal y la
+    // recogida al reanudar lleguen a la vez o se repita la
+    // apertura con la actividad destruida (v2.0.30).
+    if (!_gate.accept(seq)) return;
     final items = ((r['items'] as List?) ?? [])
         .map((e) => IncomingItem.fromMap(Map<String, dynamic>.from(e as Map)))
         .where((i) => i.path.isNotEmpty)
         .toList();
-    if (items.isEmpty) return;
-    request.value =
-        IncomingRequest(seq, r['action'] as String? ?? 'view', items);
+    final error = r['error'] as String?;
+    if (items.isEmpty && (error == null || error.isEmpty)) return;
+    request.value = IncomingRequest(
+        seq, r['action'] as String? ?? 'view', items,
+        error: error);
   }
 
   /// La UI ya atendió la petición: se limpia para no repetirla.

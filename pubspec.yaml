@@ -1,7 +1,7 @@
 name: mauriexplorer
 description: MauriExplorerAr - explorador de archivos móvil y Android TV. Creado por Mauricio Flores.
 publish_to: 'none'
-version: 2.0.29+2031
+version: 2.0.30+2032
 environment:
   sdk: '>=3.3.0 <4.0.0'
 dependencies:

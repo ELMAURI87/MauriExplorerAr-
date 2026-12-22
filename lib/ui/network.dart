@@ -2195,7 +2195,7 @@ class _FilePickerState extends State<_FilePickerScreen> {
   String? error;
   final Set<String> selected = {};
 
-  StreamSubscription<List<VolumeInfo>>? _volSub;
+  StreamSubscription<StorageSnapshot>? _volSub;
 
   @override
   void initState() {

@@ -209,19 +209,61 @@ Widget _viewerFor(IncomingItem it) {
     IncomingKind.audio => AudioViewer(items: [item], index: 0, external: true),
     IncomingKind.text => TextViewer(item: item, external: true),
     IncomingKind.archive => ArchiveScreen(path: it.path),
-    IncomingKind.apk => ApkViewer(item: item),
+    IncomingKind.apk => ApkViewer(item: item, external: true),
     IncomingKind.other => const SizedBox.shrink(),
   };
 }
 
+/// Ruta entrante ya abierta (kind:ruta). Repetir la apertura
+/// del mismo archivo desde una tercera app no apila otro visor
+/// encima (eso dejaba superficies blancas al volver, v2.0.30):
+/// el que ya está abierto es el que se ve.
+String? _openIncomingKey;
+int _lastHandledSeq = 0;
+
 /// Atiende una petición de apertura desde otra app. Lo llama el
-/// manejador global de MauriApp con el Navigator raíz.
-void handleIncomingRequest(BuildContext context, IncomingRequest req) {
+/// manejador global de MauriApp con el Navigator raíz. Devuelve
+/// false si aún no hay Navigator listo y hay que reintentarlo en
+/// el siguiente frame/reanudación sin perder la petición.
+bool handleIncomingRequest(BuildContext context, IncomingRequest req) {
+  if (req.seq <= _lastHandledSeq) return true;
+  _lastHandledSeq = req.seq;
+  if (req.error != null && req.error!.isNotEmpty) {
+    showDialog<void>(
+      context: context,
+      builder: (c) => AlertDialog(
+        icon: const OrbIcon3D(
+            icon: Icons.error_outline, color: kRed, size: 56),
+        title: const Text('No se pudo abrir el archivo'),
+        content: Text(req.error!),
+        actions: [
+          FilledButton(
+            autofocus: true,
+            onPressed: () => Navigator.pop(c),
+            child: const Text('Volver'),
+          ),
+        ],
+      ),
+    );
+    return true;
+  }
+  if (req.items.isEmpty) return true;
   final route = routeIncoming(action: req.action, items: req.items);
   switch (route) {
     case IncomingRoute.viewer:
-      Navigator.push(context,
-          MaterialPageRoute(builder: (_) => _viewerFor(req.items.first)));
+      final first = req.items.first;
+      final key = '${first.kind.name}:${first.path}';
+      if (_openIncomingKey == key) return true;
+      _openIncomingKey = key;
+      Navigator.push(
+        context,
+        MaterialPageRoute(
+          settings: RouteSettings(name: 'incoming:$key'),
+          builder: (_) => _viewerFor(first),
+        ),
+      ).whenComplete(() {
+        if (_openIncomingKey == key) _openIncomingKey = null;
+      });
     case IncomingRoute.saveDialog:
       _saveOnlyDialog(context, req.items.first);
     case IncomingRoute.receivedNotice:
@@ -241,4 +283,5 @@ void handleIncomingRequest(BuildContext context, IncomingRequest req) {
         ),
       ));
   }
+  return true;
 }

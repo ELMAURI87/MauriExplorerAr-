@@ -73,19 +73,40 @@ class _MauriAppState extends State<MauriApp> with WidgetsBindingObserver {
     if (state == AppLifecycleState.resumed) {
       WhatsAppWatch.instance.pullOpenRequest();
       IncomingOpen.instance.pull();
+      // Vuelta del instalador/ajustes u otra app: redibujar y
+      // atender cualquier apertura que quedara esperando al
+      // Navigator (nunca superficie blanca, v2.0.30).
+      _onIncoming();
+      if (mounted) setState(() {});
+      WidgetsBinding.instance.scheduleFrame();
     }
   }
 
   /// Apertura desde otra app (v2.0.28): el PDF (o imagen, vídeo…)
   /// se abre en su visor con «Guardar en…», con la app cerrada,
   /// en segundo plano o abierta en cualquier pantalla.
+  int _handlingIncomingSeq = 0;
+
   void _onIncoming() {
     final req = IncomingOpen.instance.request.value;
-    if (req == null) return;
-    IncomingOpen.instance.consume();
+    if (req == null || req.seq == _handlingIncomingSeq) return;
+    _handlingIncomingSeq = req.seq;
+    // Navegación tras frame programado (con la app en reposo un
+    // postFrame sin frame no corre) y consumo solo cuando el
+    // Navigator ya atendió la petición: si aún no está listo
+    // (frío, actividad recreada), la petición no se pierde y se
+    // reintenta al reanudar. Una sola vez por secuencia.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final ctx = _navKey.currentContext;
-      if (ctx != null) handleIncomingRequest(ctx, req);
+      if (ctx == null) {
+        _handlingIncomingSeq = 0;
+        return;
+      }
+      if (handleIncomingRequest(ctx, req)) {
+        IncomingOpen.instance.consume();
+      } else {
+        _handlingIncomingSeq = 0;
+      }
     });
     WidgetsBinding.instance.scheduleFrame();
   }
@@ -129,12 +150,16 @@ class _Category {
   /// Categoría de BIBLIOTECA vía MediaStore (images/video/audio/documents/
   /// apk/compressed/recent). Null = carpeta normal de LOCAL/RED.
   final String? kind;
+  /// Identidad de tarjeta SD/USB (vol:… / usb:… / none) para
+  /// actuar sobre la unidad exacta aunque no tenga ruta montada.
+  final String? id;
   const _Category(this.title, this.subtitle, this.icon, this.color, this.path,
-      [this.onlyExts])
+      [this.onlyExts, this.id])
       : kind = null;
   const _Category.lib(this.title, this.subtitle, this.icon, this.color, this.kind)
       : path = _root,
-        onlyExts = null;
+        onlyExts = null,
+        id = null;
 }
 
 class HomeScreen extends StatefulWidget {
@@ -143,24 +168,31 @@ class HomeScreen extends StatefulWidget {
   State<HomeScreen> createState() => _HomeScreenState();
 }
 
-class _HomeScreenState extends State<HomeScreen> {
+class _HomeScreenState extends State<HomeScreen>
+    with WidgetsBindingObserver {
   int _tab = 0; // 0 LOCAL · 1 BIBLIOTECA · 2 RED
   bool _granted = true;
-  List<VolumeInfo> _volumes = const [];
-  StreamSubscription<List<VolumeInfo>>? _volSub;
+  StorageSnapshot _snapshot = const StorageSnapshot();
+  StreamSubscription<StorageSnapshot>? _volSub;
   int _total = 0, _available = 0; // bytes reales vía StatFs (nativo)
 
-  List<VolumeInfo> get _externalVolumes =>
-      _volumes.where((v) => !v.primary && v.mounted).toList();
+  /// Unidades externas montadas o no (v2.0.30): antes se filtraba
+  /// solo montadas y una USB no compatible desaparecía diciendo
+  /// «sin unidad» estando conectada al puerto C.
+  List<VolumeInfo> get _externalVolumes => _snapshot.externalVolumes;
+  List<UsbDeviceInfo> get _unexplainedUsb =>
+      _snapshot.unexplainedUsbDevices;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _init();
-    // USB/SD en vivo (v2.0.18): conectar o quitar una memoria con la
-    // app abierta refresca Local sin reiniciar.
-    _volSub = Native.volumeEvents.listen((vols) {
-      if (mounted) setState(() => _volumes = vols);
+    // USB/SD en vivo: conectar o quitar una memoria con la app
+    // abierta refresca Local sin reiniciar, incluida la USB
+    // detectada en el puerto aunque Android no la monte.
+    _volSub = Native.volumeEvents.listen((snap) {
+      if (mounted) setState(() => _snapshot = snap);
     }, onError: (_) {});
     // La apertura desde la notificación de WhatsApp la atiende el
     // manejador global de MauriApp (v2.0.27), no esta pantalla.
@@ -168,8 +200,24 @@ class _HomeScreenState extends State<HomeScreen> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _volSub?.cancel();
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // Al volver a primer plano (p. ej. tras conectar la USB con
+    // la app en segundo plano o volver del selector SAF) se
+    // refresca el almacenamiento: antes no había refresco al
+    // reanudar y la tarjeta seguía diciendo «sin unidad».
+    if (state == AppLifecycleState.resumed) _refreshVolumes();
+  }
+
+  Future<StorageSnapshot> _refreshVolumes() async {
+    final snap = await Native.storageSnapshot();
+    if (mounted) setState(() => _snapshot = snap);
+    return snap;
   }
 
   Future<void> _init() async {
@@ -177,7 +225,7 @@ class _HomeScreenState extends State<HomeScreen> {
     await Favorites.ensureLoaded();
     try {
       _granted = await Native.hasAllFiles();
-      _volumes = await Native.storageVolumes();
+      _snapshot = await Native.storageSnapshot();
       // v2.0.28: los archivos que llegan desde otras apps los
       // atiende el manejador global de MauriApp (visor con
       // «Guardar en…» o aviso de recibidos), ya no esta pantalla.
@@ -187,17 +235,110 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Future<void> _openVolume(VolumeInfo v) async {
-    if (await volumeReadable(v.path)) {
-      _open(_Category(v.label, 'Unidad externa', Icons.usb, kTeal, v.path));
+    // Refrescar al tocar: la unidad pudo montarse (o quitarse)
+    // desde la última foto.
+    final snap = await _refreshVolumes();
+    if (!mounted) return;
+    final current = snap.externalVolumes
+        .where((e) => e.id == v.id)
+        .firstOrNull;
+    final vol = current ?? v;
+    if (!vol.mounted) {
+      await _showUnmountedHelp(
+        title: vol.label,
+        detail:
+            'La unidad está detectada, pero Android no la montó (${vol.stateLabelEs.toLowerCase()}). '
+            'Suele pasar si está en NTFS u otro formato que este teléfono no monta; '
+            'en exFAT o FAT32 Android la monta directamente.',
+        pathForSaf: vol.path,
+      );
       return;
     }
-    // Sin acceso directo: concesión SAF del sistema (queda guardada).
-    final launched = await Native.requestVolumeAccess(v.path);
+    if (vol.path.isNotEmpty && await volumeReadable(vol.path)) {
+      if (!mounted) return;
+      _open(_Category(vol.label, 'Unidad externa', Icons.usb, kTeal, vol.path));
+      return;
+    }
+    // Montada pero sin acceso directo: concesión SAF del sistema
+    // (queda guardada) y vuelta visible a esta tarjeta.
+    final launched = await Native.requestVolumeAccess(vol.path);
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(
         content: Text(launched
-            ? 'Concede el acceso a «${v.label}» en el selector del sistema y vuelve a tocar la tarjeta.'
-            : 'No se pudo abrir el selector de acceso para «${v.label}».')));
+            ? 'Concede el acceso a «${vol.label}» en el selector del sistema y vuelve a tocar la tarjeta.'
+            : 'No se pudo abrir el selector de acceso para «${vol.label}».')));
+  }
+
+  Future<void> _openUsbDevice(UsbDeviceInfo d) async {
+    final snap = await _refreshVolumes();
+    if (!mounted) return;
+    // Si al refrescar ya montó, su tarjeta de volumen manda.
+    if (snap.unexplainedUsbDevices.isEmpty && snap.mountedExternals.isNotEmpty) {
+      await _openVolume(snap.mountedExternals.first);
+      return;
+    }
+    await _showUnmountedHelp(
+      title: d.label,
+      detail:
+          'Hay un dispositivo USB de almacenamiento conectado al puerto C, pero Android no montó su unidad. '
+          'Suele pasar si está en NTFS u otro formato que este teléfono no monta; '
+          'en exFAT o FAT32 Android la monta directamente.',
+      pathForSaf: '',
+    );
+  }
+
+  /// Diálogo (nunca hoja inferior) para una USB detectada pero
+  /// no montada: explicación en español y salidas reales —
+  /// selector SAF del sistema, revisar formato y probar en
+  /// Archivos de Android — en vez de negar que esté conectada.
+  Future<void> _showUnmountedHelp({
+    required String title,
+    required String detail,
+    required String pathForSaf,
+  }) async {
+    final action = await showDialog<String>(
+      context: context,
+      builder: (c) => AlertDialog(
+        icon: const OrbIcon3D(icon: Icons.usb_off, color: kGold, size: 56),
+        title: Text('$title: detectada, no montada'),
+        content: Text(
+            '$detail\n\nPuedes abrir el selector del sistema (SAF) por si Android la expone ahí, '
+            'probarla en Archivos de Android, o formatearla en exFAT/FAT32 en un ordenador '
+            '(formatear borra su contenido).'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(c, 'close'),
+            child: const Text('Cerrar'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(c, 'refresh'),
+            child: const Text('Actualizar'),
+          ),
+          FilledButton.icon(
+            icon: const Icon(Icons.folder_open),
+            label: const Text('Abrir selector SAF'),
+            autofocus: true,
+            onPressed: () => Navigator.pop(c, 'saf'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted) return;
+    if (action == 'refresh') {
+      final snap = await _refreshVolumes();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(snap.mountedExternals.isNotEmpty
+              ? 'La unidad ya está montada: toca su tarjeta para abrirla.'
+              : 'Sigue detectada sin montar. Prueba el selector SAF o el formato exFAT/FAT32.')));
+    } else if (action == 'saf') {
+      final launched = await Native.requestVolumeAccess(pathForSaf);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(launched
+              ? 'Elige la USB en el selector del sistema y concede el acceso; al volver, la tarjeta se actualizará.'
+              : 'No se pudo abrir el selector del sistema. Prueba en Archivos de Android.')));
+    }
   }
 
   Future<void> _loadStorage() async {
@@ -583,20 +724,31 @@ class _HomeScreenState extends State<HomeScreen> {
       const _Category.lib(
           'Recientes', 'Últimos archivos', Icons.history, kViolet, 'recent'),
       const _Category('Favoritos', 'Marcados con estrella', Icons.star, kGold, _root),
-      // Una tarjeta por unidad extraíble detectada (USB OTG y SD), con
-      // su nombre y espacio libre; aparecen en vivo al conectarlas.
+      // Una tarjeta por unidad extraíble detectada (USB OTG y
+      // SD), montada o no, con nombre y espacio o estado en
+      // español; aparecen en vivo al conectarlas (v2.0.30).
       for (final v in externals)
         _Category(
             v.label,
-            v.totalBytes > 0
-                ? '${fmtSize(v.availableBytes)} libres de ${fmtSize(v.totalBytes)}'
-                : 'Unidad externa',
-            Icons.usb,
-            kTeal,
-            v.path),
-      if (externals.isEmpty)
-        const _Category(
-            'SD / USB', 'Sin unidad externa', Icons.sd_card, kTeal, _root),
+            v.mounted
+                ? (v.totalBytes > 0
+                    ? '${fmtSize(v.availableBytes)} libres de ${fmtSize(v.totalBytes)}'
+                    : 'Unidad externa')
+                : v.stateLabelEs,
+            v.mounted ? Icons.usb : Icons.usb_off,
+            v.mounted ? kTeal : kGold,
+            v.path,
+            null,
+            'vol:${v.id}'),
+      // USB vista en el puerto C sin volumen que la explique:
+      // tarjeta visible de detectada no montada, nunca «sin
+      // unidad» habiendo algo conectado.
+      for (final d in _unexplainedUsb)
+        _Category(d.label, 'USB detectada, Android no la montó',
+            Icons.usb_off, kGold, _root, null, 'usb:${d.id}'),
+      if (externals.isEmpty && _unexplainedUsb.isEmpty)
+        const _Category('SD / USB', 'Sin unidad externa', Icons.sd_card,
+            kTeal, _root, null, 'none'),
       // Papelera se abre con _openTrash (crea la carpeta si no existe).
       const _Category('Papelera', 'Archivos eliminados', Icons.delete, kRed, _trashPath),
     ];
@@ -663,14 +815,27 @@ class _HomeScreenState extends State<HomeScreen> {
                     title: 'Favoritos', path: _root, fixedPaths: [])));
             return;
           }
-          final vol = externals.where((v) => v.path == cat.path).firstOrNull;
-          if (vol != null) { _openVolume(vol); return; }
-          if (cat.title == 'SD / USB') {
-            // Sin unidad: refrescar por si acaba de conectarse.
-            Native.storageVolumes().then((vols) {
+          final catId = cat.id ?? '';
+          if (catId.startsWith('vol:')) {
+            final vol = externals
+                .where((v) => 'vol:${v.id}' == catId)
+                .firstOrNull;
+            if (vol != null) { _openVolume(vol); return; }
+          }
+          if (catId.startsWith('usb:')) {
+            final dev = _unexplainedUsb
+                .where((d) => 'usb:${d.id}' == catId)
+                .firstOrNull;
+            if (dev != null) { _openUsbDevice(dev); return; }
+          }
+          if (catId == 'none' || cat.title == 'SD / USB') {
+            // Sin unidad en la foto actual: refrescar al tocar
+            // por si acaba de conectarse, y solo afirmar que no
+            // hay nada si el puerto y StorageManager tampoco ven
+            // ninguna unidad.
+            _refreshVolumes().then((snap) {
               if (!mounted) return;
-              setState(() => _volumes = vols);
-              if (_externalVolumes.isEmpty) {
+              if (!snap.hasAnyExternal) {
                 ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
                     content: Text('No se detectó ninguna SD ni USB conectado. '
                         'Conéctalo y aparecerá aquí al momento.')));

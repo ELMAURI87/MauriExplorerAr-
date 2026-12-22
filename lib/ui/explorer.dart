@@ -4,7 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart' show compute;
 import 'package:flutter/services.dart';
 import 'package:share_plus/share_plus.dart';
-import '../domain/models.dart'; import '../domain/downloads_filter.dart'; import '../data/services.dart'; import 'theme.dart'; import 'viewers.dart'; import 'archives.dart'; import 'network.dart'; import 'search.dart'; import 'thumb.dart';
+import '../domain/models.dart'; import '../domain/downloads_filter.dart'; import '../data/services.dart'; import 'theme.dart'; import 'viewers.dart'; import 'apk_install.dart'; import 'archives.dart'; import 'network.dart'; import 'search.dart'; import 'thumb.dart';
 
 class ExplorerScreen extends StatefulWidget { final String title; final String path; final Set<String>? onlyExts;
   /// Categoría de BIBLIOTECA (images/video/audio/documents/apk/compressed/recent):
@@ -49,7 +49,7 @@ class _ES extends State<ExplorerScreen> {
   // Papelera también dentro de una carpeta eliminada (antes isTrash se
   // perdía al abrirla y no había Restaurar dentro).
   bool get isTrash => isInside(path, kTrashDir);
-  StreamSubscription<List<VolumeInfo>>? _volSub;
+  StreamSubscription<StorageSnapshot>? _volSub;
   @override void dispose(){ Favorites.notifier.removeListener(_onFavsChanged); _volSub?.cancel(); _scroll.dispose(); super.dispose(); }
   void _onFavsChanged(){ if(!mounted) return; if(isFixed){ _load(); } else setState((){}); }
   @override void initState(){ super.initState(); path=widget.path;
@@ -293,10 +293,8 @@ class _ES extends State<ExplorerScreen> {
     return [
       MenuOption(openIcon, multi ? '$openLabel (solo este)' : openLabel, () => _open(it)),
       if (isApk && !multi)
-        MenuOption(Icons.install_mobile, 'Instalar', () async {
-          try { await Native.installApk(it.path); }
-          catch (e) { _msg('No se pudo iniciar la instalación: $e'); }
-        }),
+        MenuOption(Icons.install_mobile, 'Instalar',
+            () => installApkFlow(context, it.path)),
       if (canExtract && !multi) ...[
         MenuOption(Icons.unarchive, 'Extraer aquí', () async {
           if (await extractArchiveTo(context, it.path, 'here')) _load();

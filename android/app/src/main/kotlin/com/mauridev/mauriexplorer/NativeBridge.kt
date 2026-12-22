@@ -1,7 +1,11 @@
 package com.mauridev.mauriexplorer
 import android.app.Activity
+import android.content.ClipData
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.hardware.usb.UsbConstants
+import android.hardware.usb.UsbManager
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -119,12 +123,23 @@ object NativeBridge {
         try { copyIncoming(uri, isView, mimeHint)?.let { items.add(it) } }
         catch (_: Exception) {}
       }
-      if (items.isEmpty()) return@Thread
       incomingSeq++
-      incomingRequest = mapOf(
-        "seq" to incomingSeq,
-        "action" to if (isView) "view" else "send",
-        "items" to items)
+      incomingRequest = if (items.isEmpty()) {
+        // v2.0.30: si la copia entrante falla (p. ej. un APK de
+        // una tercera app cuyo Uri ya no se puede leer), se avisa
+        // con un error visible en vez de abrir la app en blanco
+        // o sin hacer nada.
+        mapOf(
+          "seq" to incomingSeq,
+          "action" to if (isView) "view" else "send",
+          "items" to items,
+          "error" to "No se pudo leer el archivo que llegó desde la otra app. Vuelve a abrirlo desde esa app o guárdalo primero en Descargas.")
+      } else {
+        mapOf(
+          "seq" to incomingSeq,
+          "action" to if (isView) "view" else "send",
+          "items" to items)
+      }
       Handler(Looper.getMainLooper()).post {
         incomingControl?.invokeMethod("incomingOpen", null)
       }
@@ -236,75 +251,235 @@ object NativeBridge {
     registerChannels(engine)
   }
 
-  // ── Volúmenes extraíbles (v2.0.18): USB OTG y SD ──────────────────────
-  // Antes "volumes" solo escaneaba /storage al arrancar: una USB
-  // conectada con la app abierta no aparecía nunca. Ahora se enumeran
-  // con StorageManager (incluye USB OTG) y los cambios de montaje se
-  // avisan en vivo a Dart por el EventChannel mauriexplorer/volumes.
+  // ── Volúmenes extraíbles y USB OTG (v2.0.18; rehecho v2.0.30) ──────
+  // Regresión 2026-12-22: con una USB en el puerto C, LOCAL decía
+  // «Sin unidad externa». Causas: se saltaban volúmenes sin
+  // directory y el escaneo de /storage solo corría si la lista
+  // estaba vacía (con el interno presente, la USB montada en
+  // /storage/XXXX-XXXX nunca se añadía); Dart además escondía lo
+  // no montado. Ahora se fusionan siempre tres fuentes —
+  // StorageManager (ruta derivada del uuid si falta directory),
+  // escaneo de /storage y UsbManager (dispositivo en el puerto
+  // aunque Android no monte su almacenamiento) — y Dart distingue
+  // sin USB / montada / detectada no montada. La fusión y la
+  // clasificación viven también en Dart (domain/volumes.dart)
+  // con tests; aquí se entregan las fuentes ya fusionadas igual.
   private var volumeSink: EventChannel.EventSink? = null
   private var volumeCallback: StorageManager.StorageVolumeCallback? = null
   private var mediaReceiver: BroadcastReceiver? = null
+  private var usbReceiver: BroadcastReceiver? = null
 
   private fun volumeDir(v: StorageVolume): File? =
     if (Build.VERSION.SDK_INT >= 30) v.directory else null
 
-  private fun storageVolumesInfo(): List<Map<String, Any?>> {
-    val out = mutableListOf<Map<String, Any?>>()
-    val seen = mutableSetOf<String>()
+  private fun volumeUuid(v: StorageVolume): String? =
+    try { v.uuid?.trim()?.ifEmpty { null } } catch (e: Exception) { null }
+
+  private fun statBytes(path: String): Pair<Long, Long> {
+    if (path.isEmpty()) return 0L to 0L
+    return try {
+      val fs = StatFs(path)
+      fs.totalBytes to fs.availableBytes
+    } catch (e: Exception) { 0L to 0L }
+  }
+
+  private fun isMountedState(state: String) =
+    state == Environment.MEDIA_MOUNTED || state == Environment.MEDIA_MOUNTED_READ_ONLY
+
+  /// Foto completa: volúmenes fusionados + dispositivos USB del
+  /// puerto. Nunca se descarta un volumen por no tener directory
+  /// ni por no estar montado: eso es justo lo que hay que enseñar.
+  private fun storageSnapshotInfo(): Map<String, Any?> {
+    val primaryPath = Environment.getExternalStorageDirectory().absolutePath
+    val merged = mutableListOf<MutableMap<String, Any?>>()
+
+    fun sameVolume(a: Map<String, Any?>, b: Map<String, Any?>): Boolean {
+      val aUuid = a["uuid"] as String?
+      val bUuid = b["uuid"] as String?
+      if (!aUuid.isNullOrEmpty() && !bUuid.isNullOrEmpty() &&
+          aUuid.equals(bUuid, ignoreCase = true)) return true
+      val aPath = a["path"] as String? ?: ""
+      val bPath = b["path"] as String? ?: ""
+      if (aPath.isNotEmpty() && aPath == bPath) return true
+      if (!aUuid.isNullOrEmpty() && bPath == "/storage/$aUuid") return true
+      if (!bUuid.isNullOrEmpty() && aPath == "/storage/$bUuid") return true
+      return false
+    }
+
+    fun addVolume(v: MutableMap<String, Any?>) {
+      // Ruta derivada del uuid cuando Android no expone directory.
+      val uuid = v["uuid"] as String?
+      if ((v["path"] as String? ?: "").isEmpty() && !uuid.isNullOrEmpty()) {
+        v["path"] = "/storage/$uuid"
+      }
+      if (v["path"] == primaryPath) {
+        v["primary"] = true
+        v["removable"] = false
+      }
+      val existing = merged.firstOrNull { sameVolume(it, v) }
+      if (existing == null) {
+        merged.add(v)
+        return
+      }
+      val primary = (existing["primary"] as Boolean) || (v["primary"] as Boolean)
+      if ((existing["path"] as String? ?: "").isEmpty()) existing["path"] = v["path"]
+      val existingName = existing["name"] as String? ?: ""
+      val newName = v["name"] as String? ?: ""
+      if (existing["source"] != "storageManager" && newName.isNotEmpty()) {
+        existing["name"] = newName
+      } else if (existingName.isEmpty() && newName.isNotEmpty()) {
+        existing["name"] = newName
+      }
+      existing["primary"] = primary
+      existing["removable"] = if (primary) false
+        else (existing["removable"] as Boolean) || (v["removable"] as Boolean)
+      val existingState = existing["state"] as String? ?: ""
+      if (existingState.isEmpty() || existingState == "unknown") {
+        existing["state"] = v["state"]
+      }
+      if ((existing["totalBytes"] as Long) <= 0L) existing["totalBytes"] = v["totalBytes"]
+      if ((existing["availableBytes"] as Long) <= 0L) {
+        existing["availableBytes"] = v["availableBytes"]
+      }
+      if (existing["uuid"] == null) existing["uuid"] = v["uuid"]
+      if (existing["source"] != v["source"]) existing["source"] = "merged"
+    }
+
+    // Fuente 1: StorageManager, incluidos volúmenes sin directory
+    // y sin montar (NTFS no compatible, checking, unsupported…).
     try {
       val sm = appContext.getSystemService(Context.STORAGE_SERVICE) as StorageManager
       for (v in sm.storageVolumes) {
-        val dir = volumeDir(v) ?: continue
-        val path = dir.absolutePath
-        if (!seen.add(path)) continue
-        var total = 0L; var avail = 0L
-        try { val fs = StatFs(path); total = fs.totalBytes; avail = fs.availableBytes } catch (e: Exception) {}
-        out.add(mapOf(
+        val dir = volumeDir(v)
+        val uuid = volumeUuid(v)
+        val path = dir?.absolutePath ?: uuid?.let { "/storage/$it" } ?: ""
+        val state = when {
+          Build.VERSION.SDK_INT >= 29 -> v.state
+          dir != null -> Environment.getExternalStorageState(dir)
+          else -> "unknown"
+        }
+        val (total, avail) = if (isMountedState(state)) statBytes(path) else 0L to 0L
+        addVolume(mutableMapOf(
           "path" to path,
-          "name" to (v.getDescription(appContext) ?: path.split("/").last()),
+          "name" to (v.getDescription(appContext)
+            ?: uuid ?: path.split("/").lastOrNull() ?: "Unidad externa"),
           "removable" to v.isRemovable,
           "primary" to v.isPrimary,
-          "state" to (if (Build.VERSION.SDK_INT >= 29) v.state else Environment.getExternalStorageState(dir)),
+          "state" to state,
           "totalBytes" to total,
-          "availableBytes" to avail))
+          "availableBytes" to avail,
+          "uuid" to uuid,
+          "source" to "storageManager"))
       }
     } catch (e: Exception) {}
-    if (out.isEmpty()) {
-      // Respaldo (API < 30 o fallo de StorageManager): escaneo de /storage.
-      val primary = Environment.getExternalStorageDirectory().absolutePath
-      out.add(mapOf("path" to primary, "name" to "Interno", "removable" to false,
-        "primary" to true, "state" to "mounted", "totalBytes" to 0L, "availableBytes" to 0L))
-      seen.add(primary)
-      File("/storage").listFiles()?.forEach {
-        if (it.isDirectory && it.name != "emulated" && it.name != "self" && seen.add(it.absolutePath)) {
-          var total = 0L; var avail = 0L
-          try { val fs = StatFs(it.absolutePath); total = fs.totalBytes; avail = fs.availableBytes } catch (e: Exception) {}
-          out.add(mapOf("path" to it.absolutePath, "name" to it.name, "removable" to true,
-            "primary" to false, "state" to Environment.getExternalStorageState(it),
-            "totalBytes" to total, "availableBytes" to avail))
-        }
+
+    // Fuente 2: escaneo de /storage SIEMPRE (antes solo si la
+    // lista estaba vacía y la USB se perdía tras el interno).
+    // emulated/self quedan fuera: el interno no se duplica ni se
+    // marca externo.
+    try {
+      File("/storage").listFiles()?.forEach { dir ->
+        if (!dir.isDirectory) return@forEach
+        if (dir.name == "emulated" || dir.name == "self") return@forEach
+        if (dir.absolutePath == primaryPath) return@forEach
+        val state = try { Environment.getExternalStorageState(dir) }
+          catch (e: Exception) { "unknown" }
+        val (total, avail) = if (isMountedState(state)) statBytes(dir.absolutePath)
+          else 0L to 0L
+        addVolume(mutableMapOf(
+          "path" to dir.absolutePath,
+          "name" to dir.name,
+          "removable" to true,
+          "primary" to false,
+          "state" to state,
+          "totalBytes" to total,
+          "availableBytes" to avail,
+          "uuid" to if (dir.name.contains("-")) dir.name else null,
+          "source" to "storageScan"))
       }
+    } catch (e: Exception) {}
+
+    // El interno siempre presente, aunque StorageManager falle.
+    if (merged.none { it["primary"] == true }) {
+      val (total, avail) = statBytes(primaryPath)
+      merged.add(0, mutableMapOf(
+        "path" to primaryPath, "name" to "Interno", "removable" to false,
+        "primary" to true, "state" to Environment.MEDIA_MOUNTED,
+        "totalBytes" to total, "availableBytes" to avail,
+        "uuid" to null, "source" to "storageManager"))
     }
-    return out
+    merged.sortWith(compareBy(
+      { if (it["primary"] == true) 0 else 1 },
+      { if (isMountedState(it["state"] as String? ?: "")) 0 else 1 },
+      { (it["name"] as String? ?: "").lowercase() }))
+
+    // Fuente 3: dispositivos USB en el puerto (UsbManager). Un
+    // pendrive NTFS que Android no monta sigue viéndose aquí, y
+    // la UI lo enseña como detectado no montado en vez de negar
+    // que haya nada conectado.
+    val usbDevices = mutableListOf<Map<String, Any?>>()
+    try {
+      val um = appContext.getSystemService(Context.USB_SERVICE) as UsbManager
+      for (device in um.deviceList.values) {
+        var isStorage = device.deviceClass == UsbConstants.USB_CLASS_MASS_STORAGE
+        if (!isStorage) {
+          for (i in 0 until device.interfaceCount) {
+            if (device.getInterface(i).interfaceClass ==
+                UsbConstants.USB_CLASS_MASS_STORAGE) {
+              isStorage = true
+              break
+            }
+          }
+        }
+        val name = listOfNotNull(
+            try { device.productName } catch (e: Exception) { null },
+            try { device.manufacturerName } catch (e: Exception) { null })
+          .firstOrNull { it.isNotBlank() } ?: "Dispositivo USB"
+        usbDevices.add(mapOf(
+          "id" to device.deviceName,
+          "name" to name,
+          "vendorId" to device.vendorId,
+          "productId" to device.productId,
+          "isStorage" to isStorage))
+      }
+    } catch (e: Exception) {}
+
+    return mapOf("volumes" to merged, "usbDevices" to usbDevices)
   }
+
+  @Suppress("UNCHECKED_CAST")
+  private fun storageVolumesInfo(): List<Map<String, Any?>> =
+    storageSnapshotInfo()["volumes"] as List<Map<String, Any?>>
 
   private fun pushVolumes() {
     val sink = volumeSink ?: return
-    Handler(Looper.getMainLooper()).post { sink.success(storageVolumesInfo()) }
+    Handler(Looper.getMainLooper()).post { sink.success(storageSnapshotInfo()) }
+  }
+
+  /// Al conectar una USB, Android puede tardar unos segundos en
+  /// montarla: se avisa al momento (detectada) y se reintenta
+  /// para enseñarla ya montada sin que Mauricio reinicie nada.
+  private fun pushVolumesSoon() {
+    pushVolumes()
+    val handler = Handler(Looper.getMainLooper())
+    handler.postDelayed({ pushVolumes() }, 1500)
+    handler.postDelayed({ pushVolumes() }, 4000)
   }
 
   private fun registerVolumeWatchers() {
     if (Build.VERSION.SDK_INT >= 30 && volumeCallback == null) {
-      val sm = appContext.getSystemService(Context.STORAGE_SERVICE) as StorageManager
-      val cb = object : StorageManager.StorageVolumeCallback() {
-        override fun onStateChanged(volume: StorageVolume) { pushVolumes() }
-      }
-      volumeCallback = cb
-      sm.registerStorageVolumeCallback(mainExecutor(), cb)
+      try {
+        val sm = appContext.getSystemService(Context.STORAGE_SERVICE) as StorageManager
+        val cb = object : StorageManager.StorageVolumeCallback() {
+          override fun onStateChanged(volume: StorageVolume) { pushVolumesSoon() }
+        }
+        volumeCallback = cb
+        sm.registerStorageVolumeCallback(mainExecutor(), cb)
+      } catch (e: Exception) {}
     }
     if (mediaReceiver == null) {
       val r = object : BroadcastReceiver() {
-        override fun onReceive(context: Context?, intent: Intent?) { pushVolumes() }
+        override fun onReceive(context: Context?, intent: Intent?) { pushVolumesSoon() }
       }
       mediaReceiver = r
       val f = IntentFilter().apply {
@@ -313,6 +488,17 @@ object NativeBridge {
         addAction(Intent.ACTION_MEDIA_EJECT)
         addAction(Intent.ACTION_MEDIA_REMOVED)
         addDataScheme("file")
+      }
+      ContextCompat.registerReceiver(appContext, r, f, ContextCompat.RECEIVER_NOT_EXPORTED)
+    }
+    if (usbReceiver == null) {
+      val r = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) { pushVolumesSoon() }
+      }
+      usbReceiver = r
+      val f = IntentFilter().apply {
+        addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
+        addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
       }
       ContextCompat.registerReceiver(appContext, r, f, ContextCompat.RECEIVER_NOT_EXPORTED)
     }
@@ -330,6 +516,99 @@ object NativeBridge {
         } catch (e: Exception) {}
       }
       pushVolumes()
+    }
+  }
+
+  /// Instala un APK con el instalador del sistema (v2.0.30).
+  ///
+  /// Antes se lanzaba un ACTION_VIEW genérico y, como el
+  /// manifiesto registra VIEW para APK desde v2.0.28, si
+  /// MauriExplorerAr quedaba como predeterminada «Instalar» se
+  /// resolvía de vuelta a la propia app (bucle) y al repetir la
+  /// apertura la pantalla quedaba blanca. Ahora se resuelven los
+  /// candidatos, se excluye siempre el paquete propio, se
+  /// prefiere el instalador conocido del sistema/OEM y, si hay
+  /// varios sin instalador claro, selector excluyendo la propia
+  /// app. Sin instalador o sin permiso de orígenes desconocidos
+  /// se devuelve un resultado legible en español para que la UI
+  /// lo enseñe (nunca blanco silencioso). La misma decisión vive
+  /// en Dart (domain/apk_install.dart) con tests.
+  private fun installApk(path: String): Map<String, Any?> {
+    val f = File(path)
+    if (!f.isFile) {
+      return mapOf("ok" to false, "code" to "missing",
+        "message" to "Ese APK ya no está en esa ruta. Vuelve a abrirlo desde su carpeta o desde Descargas.")
+    }
+    if (Build.VERSION.SDK_INT >= 26 &&
+        !appContext.packageManager.canRequestPackageInstalls()) {
+      return mapOf("ok" to false, "code" to "needsPermission",
+        "message" to "Android aún no permite que MauriExplorerAr instale aplicaciones. Activa «Permitir desde esta fuente» en los ajustes y vuelve: el visor seguirá aquí y podrás pulsar Instalar otra vez.")
+    }
+    val uri = try {
+      FileProvider.getUriForFile(
+        appContext, "${appContext.packageName}.fileprovider", f)
+    } catch (e: Exception) {
+      return mapOf("ok" to false, "code" to "error",
+        "message" to "No se pudo preparar el APK para instalarlo. Guarda una copia en Descargas e inténtalo desde ahí.")
+    }
+    val intent = Intent(Intent.ACTION_VIEW).apply {
+      setDataAndType(uri, "application/vnd.android.package-archive")
+      addCategory(Intent.CATEGORY_DEFAULT)
+      addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+      clipData = ClipData.newUri(appContext.contentResolver, f.name, uri)
+    }
+    val candidates = try {
+      @Suppress("DEPRECATION")
+      appContext.packageManager
+        .queryIntentActivities(intent, PackageManager.MATCH_ALL)
+        .map { it.activityInfo.packageName }
+        .filter { it != appContext.packageName }
+        .distinct()
+    } catch (e: Exception) { emptyList() }
+    val knownInstallers = listOf(
+      "com.google.android.packageinstaller",
+      "com.android.packageinstaller",
+      "com.miui.packageinstaller",
+      "com.samsung.android.packageinstaller",
+      "com.huawei.appmarket",
+      "com.coloros.packageinstaller",
+      "com.oppo.packageinstaller",
+      "com.vivo.packageinstaller",
+      "com.oneplus.packageinstaller")
+    val chosen = knownInstallers.firstOrNull { candidates.contains(it) }
+      ?: candidates.singleOrNull()
+    if (candidates.isEmpty()) {
+      return mapOf("ok" to false, "code" to "noInstaller",
+        "message" to "No se encontró el instalador del sistema para este APK. Guarda una copia en Descargas y ábrela con Archivos de Android para instalarla.")
+    }
+    val launch: Intent = if (chosen != null) {
+      Intent(intent).setPackage(chosen)
+    } else {
+      // Selector sin la propia app: aunque MauriExplorerAr sea la
+      // predeterminada para APK, no puede elegirse a sí misma.
+      Intent.createChooser(intent, "Instalar con…").apply {
+        putExtra(Intent.EXTRA_EXCLUDE_COMPONENTS, arrayOf(
+          ComponentName(appContext.packageName,
+            "com.mauridev.mauriexplorer.MainActivity")))
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        clipData = ClipData.newUri(appContext.contentResolver, f.name, uri)
+      }
+    }
+    return try {
+      val a = activity()
+      if (a != null) {
+        // En la misma tarea: al cancelar o terminar en el
+        // instalador se vuelve al visor, sin superficie blanca.
+        a.startActivity(launch)
+      } else {
+        appContext.startActivity(
+          launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+      }
+      mapOf("ok" to true, "code" to "launched",
+        "message" to "Instalador del sistema abierto. Al terminar o cancelar volverás a MauriExplorerAr.")
+    } catch (e: Exception) {
+      mapOf("ok" to false, "code" to "error",
+        "message" to "No se pudo abrir el instalador del sistema. Guarda una copia en Descargas y ábrela con Archivos de Android para instalarla.")
     }
   }
 
@@ -371,36 +650,67 @@ object NativeBridge {
           } catch(e: Exception) { result.success(mapOf("totalBytes" to 0L,
             "availableBytes" to 0L, "usedBytes" to 0L, "path" to path)) } }
         "volumes" -> {
-          result.success(storageVolumesInfo().map { it["path"] as String }) }
-        "storageVolumes" -> result.success(storageVolumesInfo())
+          // Solo rutas montadas (interno + externas utilizables).
+          result.success(storageVolumesInfo()
+            .filter { isMountedState(it["state"] as String? ?: "") }
+            .map { it["path"] as String }
+            .filter { it.isNotEmpty() }) }
+        "storageVolumes" -> result.success(storageSnapshotInfo())
         "requestVolumeAccess" -> {
-          // Concesión SAF para un volumen extraíble sin acceso directo:
-          // selector del sistema sobre ese volumen y permiso persistente.
+          // Concesión SAF para un volumen extraíble sin acceso
+          // directo (montado o detectado sin montar): selector del
+          // sistema sobre ese volumen si se localiza por ruta o
+          // uuid; si no, selector genérico para que Mauricio elija
+          // la USB si Android la expone. Permiso persistente.
           val path = call.argument<String>("path") ?: ""
           var launched = false
           if (Build.VERSION.SDK_INT >= 29) {
             try {
               val sm = appContext.getSystemService(Context.STORAGE_SERVICE) as StorageManager
-              val vol = sm.storageVolumes.firstOrNull { volumeDir(it)?.absolutePath == path }
-              if (vol != null) {
+              val vol = sm.storageVolumes.firstOrNull { v ->
+                val dirPath = volumeDir(v)?.absolutePath
+                val uuid = volumeUuid(v)
+                dirPath == path || (uuid != null && path == "/storage/$uuid") ||
+                  (uuid != null && path == uuid)
+              }
+              if (vol != null && activity() != null) {
                 activity()?.startActivityForResult(vol.createOpenDocumentTreeIntent(), 4814)
-                launched = activity() != null
+                launched = true
               }
             } catch (e: Exception) {}
           }
           if (!launched) {
             try {
-              activity()?.startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), 4814)
-              launched = activity() != null
+              if (activity() != null) {
+                activity()?.startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), 4814)
+                launched = true
+              }
             } catch (e: Exception) {}
           }
           result.success(launched)
         }
-        "installApk" -> { val f = File(call.argument<String>("path")!!)
-          val uri = FileProvider.getUriForFile(appContext, "${appContext.packageName}.fileprovider", f)
-          startActivityCompat(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive")
-            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK))
-          result.success(null) }
+        "installApk" -> result.success(installApk(call.argument<String>("path") ?: ""))
+        "openInstallPermissionSettings" -> {
+          // Ajustes de «instalar aplicaciones desconocidas» para
+          // MauriExplorerAr; al volver, el visor se redibuja y
+          // Mauricio pulsa Instalar otra vez (sin pantalla blanca).
+          var launched = false
+          if (Build.VERSION.SDK_INT >= 26) {
+            try {
+              startActivityCompat(Intent(
+                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.parse("package:${appContext.packageName}")))
+              launched = true
+            } catch (e: Exception) {}
+          }
+          if (!launched) {
+            try {
+              startActivityCompat(Intent(Settings.ACTION_SECURITY_SETTINGS))
+              launched = true
+            } catch (e: Exception) {}
+          }
+          result.success(launched)
+        }
         "openUrl" -> {
           val url = call.argument<String>("url") ?: ""
           try {
@@ -412,12 +722,45 @@ object NativeBridge {
           try { startActivityCompat(Intent(Intent.ACTION_VIEW).setDataAndType(uri, call.argument<String>("mime") ?: "*/*")
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK))
             result.success(true) } catch(e: Exception) { result.success(false) } }
-        "apkInfo" -> { val p = call.argument<String>("path")!!
-          val info = appContext.packageManager.getPackageArchiveInfo(p, android.content.pm.PackageManager.GET_PERMISSIONS)
-          result.success(mapOf("label" to (info?.applicationInfo?.loadLabel(appContext.packageManager)?.toString() ?: File(p).name),
-            "package" to (info?.packageName ?: "-"), "versionName" to (info?.versionName ?: "-"),
-            "versionCode" to (info?.longVersionCode ?: 0).toString(),
-            "permissions" to (info?.requestedPermissions?.toList() ?: emptyList<String>()))) }
+        "apkInfo" -> {
+          // En segundo plano: leer un APK grande en el hilo de la
+          // plataforma dejaba el visor esperando (y al repetir la
+          // apertura parecía pantalla blanca). Si el APK no se
+          // puede leer se devuelve ok=false con mensaje en
+          // español; el visor enseña error con Reintentar/Volver
+          // y mantiene Instalar/Guardar disponibles.
+          val p = call.argument<String>("path") ?: ""
+          Thread {
+            val out: Map<String, Any?> = try {
+              val info = appContext.packageManager.getPackageArchiveInfo(
+                p, PackageManager.GET_PERMISSIONS)
+              if (info == null) {
+                mapOf("ok" to false,
+                  "message" to "Android no pudo leer este APK. Puede estar dañado o incompleto; vuelve a descargarlo o cópialo de nuevo.",
+                  "label" to File(p).name, "package" to "-",
+                  "versionName" to "-", "versionCode" to "-",
+                  "permissions" to emptyList<String>())
+              } else {
+                mapOf("ok" to true,
+                  "label" to (info.applicationInfo
+                    ?.loadLabel(appContext.packageManager)?.toString()
+                    ?: File(p).name),
+                  "package" to (info.packageName ?: "-"),
+                  "versionName" to (info.versionName ?: "-"),
+                  "versionCode" to info.longVersionCode.toString(),
+                  "permissions" to (info.requestedPermissions?.toList()
+                    ?: emptyList<String>()))
+              }
+            } catch (e: Exception) {
+              mapOf("ok" to false,
+                "message" to "No se pudo leer la información de este APK. Inténtalo de nuevo o guarda una copia y ábrelo desde Descargas.",
+                "label" to File(p).name, "package" to "-",
+                "versionName" to "-", "versionCode" to "-",
+                "permissions" to emptyList<String>())
+            }
+            Handler(Looper.getMainLooper()).post { result.success(out) }
+          }.start()
+        }
 
         // BIBLIOTECA (v2.0.1): rutas reales vía MediaStore, ordenadas por
         // fecha descendente. Antes la biblioteca escaneaba recursivamente

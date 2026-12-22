@@ -105,5 +105,16 @@
         </provider>
         <meta-data android:name="flutterEmbedding" android:value="2"/>
     </application>
-    <queries><intent><action android:name="android.intent.action.PROCESS_TEXT"/><data android:mimeType="text/plain"/></intent></queries>
+    <queries>
+        <intent><action android:name="android.intent.action.PROCESS_TEXT"/><data android:mimeType="text/plain"/></intent>
+        <!-- v2.0.30: ver los instaladores del sistema que resuelven
+             un APK para lanzar la instalación excluyendo la propia
+             MauriExplorerAr (sin esto, Android 11+ esconde los
+             candidatos y «Instalar» podía volver a la propia app). -->
+        <intent>
+            <action android:name="android.intent.action.VIEW"/>
+            <category android:name="android.intent.category.DEFAULT"/>
+            <data android:mimeType="application/vnd.android.package-archive"/>
+        </intent>
+    </queries>
 </manifest>
