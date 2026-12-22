@@ -635,6 +635,14 @@ object NativeBridge {
           WhatsAppWatcher.eventSink = null
         }
       })
+    // USB directa (v2.0.31): permiso, progreso y desconexión.
+    EventChannel(engine.dartExecutor.binaryMessenger, "mauriexplorer/usb_direct")
+      .setStreamHandler(object : EventChannel.StreamHandler {
+        override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
+          UsbDirect.eventSink = events
+        }
+        override fun onCancel(arguments: Any?) { UsbDirect.eventSink = null }
+      })
     EventChannel(engine.dartExecutor.binaryMessenger, "mauriexplorer/volumes")
       .setStreamHandler(object : EventChannel.StreamHandler {
         override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
@@ -645,6 +653,12 @@ object NativeBridge {
         override fun onCancel(arguments: Any?) { volumeSink = null }
       })
     MethodChannel(engine.dartExecutor.binaryMessenger, "mauriexplorer/native").setMethodCallHandler { call, result ->
+      if (call.method.startsWith("usbDirect")) {
+        @Suppress("UNCHECKED_CAST")
+        UsbDirect.handle(call.method,
+          call.arguments as? Map<String, Any?>, result)
+        return@setMethodCallHandler
+      }
       when (call.method) {
         "hasAllFiles" -> result.success(if (Build.VERSION.SDK_INT>=30) Environment.isExternalStorageManager() else true)
         "requestAllFiles" -> { if (Build.VERSION.SDK_INT>=30) {

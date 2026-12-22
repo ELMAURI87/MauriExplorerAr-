@@ -15,6 +15,8 @@ import 'ui/browser.dart';
 import 'ui/duplicates.dart';
 import 'ui/whatsapp_watch.dart';
 import 'ui/incoming_open.dart';
+import 'data/usb_direct.dart';
+import 'ui/usb_direct.dart';
 
 // MauriExplorerAr · Home "explorador oscuro eléctrico"
 // By Mauricio Flores
@@ -297,13 +299,22 @@ class _HomeScreenState extends State<HomeScreen>
         .firstOrNull;
     final vol = current ?? v;
     if (!vol.mounted) {
+      // v2.0.31: Mauricio quiere abrir la USB, no otro aviso.
+      // Si ya está abierta directamente, ir a su explorador.
+      if (UsbDirect.state.value.open) {
+        await Navigator.push(context, MaterialPageRoute(
+            builder: (_) => UsbDirectScreen(title: vol.label)));
+        return;
+      }
       await _showUnmountedHelp(
         title: vol.label,
         detail:
             'La unidad está detectada, pero Android no la montó (${vol.stateLabelEs.toLowerCase()}). '
-            'Detectarla no exige formatearla: Android monta FAT32/exFAT en la mayoría de teléfonos, '
-            'pero muchos no montan NTFS, ext4, APFS ni USB cifradas o dañadas.',
+            'MauriExplorerAr puede leerla directamente ella misma '
+            '(FAT32, exFAT y NTFS, con lectura y escritura) sin '
+            'formatearla.',
         pathForSaf: vol.path,
+        deviceId: snap.usbStorageDevices.firstOrNull?.id,
       );
       return;
     }
@@ -330,13 +341,20 @@ class _HomeScreenState extends State<HomeScreen>
       await _openVolume(snap.mountedExternals.first);
       return;
     }
+    if (UsbDirect.state.value.open) {
+      await Navigator.push(context, MaterialPageRoute(
+          builder: (_) => UsbDirectScreen(title: d.label)));
+      return;
+    }
     await _showUnmountedHelp(
       title: d.label,
       detail:
           'Hay un dispositivo USB de almacenamiento conectado al puerto C, pero Android no montó su unidad. '
-          'Detectarla no exige formatearla: Android monta FAT32/exFAT en la mayoría de teléfonos, '
-          'pero muchos no montan NTFS, ext4, APFS ni USB cifradas o dañadas.',
+          'MauriExplorerAr puede leerla directamente ella misma '
+          '(FAT32, exFAT y NTFS, con lectura y escritura) sin '
+          'formatearla.',
       pathForSaf: '',
+      deviceId: d.id,
     );
   }
 
@@ -348,6 +366,7 @@ class _HomeScreenState extends State<HomeScreen>
     required String title,
     required String detail,
     required String pathForSaf,
+    String? deviceId,
   }) async {
     final action = await showDialog<String>(
       context: context,
@@ -355,10 +374,11 @@ class _HomeScreenState extends State<HomeScreen>
         icon: const OrbIcon3D(icon: Icons.usb_off, color: kGold, size: 56),
         title: Text('$title: detectada, no montada'),
         content: Text(
-            '$detail\n\nAntes de pensar en formatear: abre el selector del sistema (SAF) por si Android la expone ahí, '
-            'comprueba si Archivos de Android la ve y mira en un PC qué formato muestra. '
-            'Formatear borra todo su contenido y solo sería el último recurso, tras copia de seguridad; '
-            'en ese caso, exFAT es lo recomendable para archivos grandes.'),
+            '$detail\n\nPulsa «Abrir USB directamente» y acepta el '
+            'permiso del sistema: verás sus carpetas y archivos y '
+            'podrás copiar en ambos sentidos, crear carpetas, '
+            'renombrar y borrar. El selector SAF queda como vía '
+            'secundaria. Formatear no hace falta y borraría todo.'),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(c, 'close'),
@@ -368,17 +388,24 @@ class _HomeScreenState extends State<HomeScreen>
             onPressed: () => Navigator.pop(c, 'refresh'),
             child: const Text('Actualizar'),
           ),
-          FilledButton.icon(
-            icon: const Icon(Icons.folder_open),
-            label: const Text('Abrir selector SAF'),
-            autofocus: true,
+          TextButton(
             onPressed: () => Navigator.pop(c, 'saf'),
+            child: const Text('Abrir selector SAF'),
+          ),
+          FilledButton.icon(
+            icon: const Icon(Icons.usb),
+            label: const Text('Abrir USB directamente'),
+            autofocus: true,
+            onPressed: () => Navigator.pop(c, 'direct'),
           ),
         ],
       ),
     );
     if (!mounted) return;
-    if (action == 'refresh') {
+    if (action == 'direct') {
+      await openUsbDirectly(context, deviceId: deviceId, title: title);
+      if (mounted) _refreshVolumes();
+    } else if (action == 'refresh') {
       final snap = await _refreshVolumes();
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(

@@ -17,6 +17,8 @@
     <uses-permission android:name="android.permission.WAKE_LOCK"/>
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
     <uses-feature android:name="android.software.leanback" android:required="false"/>
+    <!-- USB directa (v2.0.31): leer la memoria del puerto C sin montarla -->
+    <uses-feature android:name="android.hardware.usb.host" android:required="false"/>
     <uses-feature android:name="android.hardware.touchscreen" android:required="false"/>
     <application android:label="MauriExplorerAr" android:name=".MauriApplication"
         android:icon="@mipmap/ic_launcher" android:banner="@drawable/banner"

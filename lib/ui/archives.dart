@@ -13,6 +13,7 @@ import 'package:archive/archive_io.dart';
 import 'package:flutter/material.dart';
 
 import '../data/services.dart';
+import '../data/usb_direct.dart';
 import '../domain/models.dart';
 import 'theme.dart';
 import 'viewers.dart';
@@ -290,11 +291,13 @@ class _RootsChipsState extends State<RootsChips> {
                 padding: const EdgeInsets.only(right: 8),
                 child: ChoiceChip(
                   avatar: Icon(
-                      label.startsWith('SD')
-                          ? Icons.sd_storage
-                          : label == 'Descargas'
-                              ? Icons.download
-                              : Icons.phone_android,
+                      label.startsWith('USB directa')
+                          ? Icons.usb
+                          : label.startsWith('SD')
+                              ? Icons.sd_storage
+                              : label == 'Descargas'
+                                  ? Icons.download
+                                  : Icons.phone_android,
                       size: 18),
                   label: Text(label),
                   selected: widget.current == path,
@@ -400,6 +403,7 @@ class _PathCrumbsState extends State<PathCrumbs> {
 /// ¿Se puede subir un nivel desde [path]? No en una raíz de unidad.
 bool canGoUp(String path, List<(String,String)> roots) {
   if (path == '/storage' || path == '/') return false;
+  if (isUsbDirectPath(path)) return usbInnerPath(path) != '/';
   for (final r in roots) {
     if (r.$2 != 'Descargas' && path == r.$1) return false;
   }
@@ -472,8 +476,29 @@ class _FolderPickerState extends State<_FolderPickerScreen> {
   Future<void> _load() async {
     setState(() { loading = true; error = null; });
     try {
-      final all = await listDir(path);
-      dirs = all.where((e) => e.isDir).toList();
+      if (isUsbDirectPath(path)) {
+        // Destino USB directa (v2.0.31): carpetas de la memoria
+        // aunque Android no la monte.
+        final result = await UsbDirect.list(usbInnerPath(path));
+        if (!result.ok) {
+          throw StateError(result.message ??
+              'No se pudo leer esta carpeta de la USB.');
+        }
+        dirs = result.entries
+            .where((e) => e.dir)
+            .map((e) => FileItem.raw(
+                Directory(usbDirectPath(
+                    usbInnerPath(path) == '/'
+                        ? '/${e.name}'
+                        : '${usbInnerPath(path)}/${e.name}')),
+                size: 0,
+                modified:
+                    DateTime.fromMillisecondsSinceEpoch(e.modifiedMs)))
+            .toList();
+      } else {
+        final all = await listDir(path);
+        dirs = all.where((e) => e.isDir).toList();
+      }
     } catch (e) {
       dirs = [];
       error = '$e';
@@ -482,7 +507,16 @@ class _FolderPickerState extends State<_FolderPickerScreen> {
   }
 
   void _go(String p) { path = p; _load(); }
-  void _up() { if (canGoUp(path, roots)) _go(File(path).parent.path); }
+  void _up() {
+    if (!canGoUp(path, roots)) return;
+    if (isUsbDirectPath(path)) {
+      final inner = usbInnerPath(path);
+      final parent = inner.substring(0, inner.lastIndexOf('/'));
+      _go(usbDirectPath(parent.isEmpty ? '/' : parent));
+    } else {
+      _go(File(path).parent.path);
+    }
+  }
 
   bool get _invalid =>
       widget.exclude.any((x) => isInside(path, x));
@@ -520,7 +554,17 @@ class _FolderPickerState extends State<_FolderPickerScreen> {
         return;
       }
       try {
-        await Directory('$path/$folderName').create(recursive: true);
+        if (isUsbDirectPath(path)) {
+          final inner = usbInnerPath(path);
+          final result = await UsbDirect.mkdir(
+              inner == '/' ? '/$folderName' : '$inner/$folderName');
+          if (!result.ok) {
+            throw StateError(
+                result.message ?? 'No se pudo crear en la USB.');
+          }
+        } else {
+          await Directory('$path/$folderName').create(recursive: true);
+        }
         _load();
       } catch (e) {
         if (mounted) {

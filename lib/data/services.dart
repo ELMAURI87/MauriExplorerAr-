@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart' show ValueNotifier;
 import '../domain/models.dart';
 import '../domain/volumes.dart';
 import '../domain/apk_install.dart';
+import '../domain/usb_direct.dart';
 
 export '../domain/volumes.dart'
     show VolumeInfo, UsbDeviceInfo, StorageSnapshot, mergeVolumes, mountedRoots;
@@ -308,8 +309,21 @@ Future<List<FileItem>> listDir(String path, {bool hidden=false, SortMode sort=So
 Future<List<(String,String)>> storageRoots() async {
   StorageSnapshot? snap;
   try { snap = await Native.storageSnapshot(); } catch (_) {}
+  // USB abierta directamente (v2.0.31): destino válido en
+  // Mover/Copiar/Guardar aunque Android no la monte.
+  (String, String)? usbRoot;
+  try {
+    final st = await Native._c
+        .invokeMapMethod<String, dynamic>('usbDirectState');
+    if (st != null && st['open'] == true && st['writable'] == true) {
+      final name = (st['deviceName'] as String? ?? 'Memoria USB');
+      usbRoot = (usbDirectPath('/'), 'USB directa · $name');
+    }
+  } catch (_) {}
   if (snap != null && snap.mountedExternals.isNotEmpty) {
-    return mountedRoots(snap, primaryRoot: primaryRoot);
+    final roots = mountedRoots(snap, primaryRoot: primaryRoot);
+    if (usbRoot != null) roots.insert(roots.length - 1, usbRoot);
+    return roots;
   }
   final out = mountedRoots(
       snap ?? const StorageSnapshot(), primaryRoot: primaryRoot);
@@ -331,15 +345,47 @@ Future<List<(String,String)>> storageRoots() async {
       }
     }
   } catch(_){}
+  if (usbRoot != null) out.insert(out.length - 1, usbRoot);
   return out;
 }
 /// ¿[path] es [root] o está dentro de [root]?
 bool isInside(String path, String root) =>
     path==root || path.startsWith('$root/');
+/// Copia un archivo o carpeta del teléfono a la USB abierta
+/// directamente (v2.0.31), recursivo para carpetas.
+Future<String> _copyToUsbDirect(String src, String destDir,
+    {bool Function()? isCancelled}) async {
+  final name = src.split('/').last;
+  final dest = destDir == '/' ? '/$name' : '$destDir/$name';
+  if (await FileSystemEntity.isDirectory(src)) {
+    final mk = await Native._c.invokeMapMethod<String, dynamic>(
+        'usbDirectMkdir', {'path': dest});
+    if (mk?['ok'] != true) {
+      throw StateError(mk?['message'] as String? ??
+          'No se pudo crear la carpeta en la USB.');
+    }
+    await for (final e in Directory(src).list()) {
+      if (isCancelled?.call() == true) throw StateError('cancelado');
+      await _copyToUsbDirect(e.path, dest, isCancelled: isCancelled);
+    }
+    return usbDirectPath(dest);
+  }
+  final r = await Native._c.invokeMapMethod<String, dynamic>(
+      'usbDirectCopyIn', {'srcPath': src, 'destDir': destDir});
+  if (r?['ok'] != true) {
+    throw StateError(
+        r?['message'] as String? ?? 'No se pudo copiar a la USB.');
+  }
+  return usbDirectPath(dest);
+}
 /// Copia por trozos (cancelable a mitad de un archivo grande) y
 /// devuelve la ruta real creada (puede llevar sufijo si había choque).
 Future<String> copyEntity(String src, String dstDir,
     {bool Function()? isCancelled}) async {
+  if (isUsbDirectPath(dstDir)) {
+    return _copyToUsbDirect(src, usbInnerPath(dstDir),
+        isCancelled: isCancelled);
+  }
   if (isInside(dstDir, src)) {
     throw ArgumentError('No se puede copiar una carpeta dentro de sí misma');
   }
@@ -375,6 +421,12 @@ Future<String> copyEntity(String src, String dstDir,
 /// Mueve y devuelve la ruta final real.
 Future<String> moveEntity(String src, String dstDir,
     {bool Function()? isCancelled}) async {
+  if (isUsbDirectPath(dstDir)) {
+    final real = await _copyToUsbDirect(src, usbInnerPath(dstDir),
+        isCancelled: isCancelled);
+    await deleteEntity(src);
+    return real;
+  }
   if (isInside(dstDir, src)) {
     throw ArgumentError('No se puede mover una carpeta dentro de sí misma');
   }
